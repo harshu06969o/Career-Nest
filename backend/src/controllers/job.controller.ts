@@ -43,6 +43,7 @@ import {
   safeRedisGet,
   safeRedisSetex,
 } from '../services/jobCache.service.js';
+import { signCloudinaryResumeDeliveryUrl } from '../services/resumeUploadSecurity.service.js';
 import { parseJobDescription } from '../services/llm.service.js';
 import { emitToUser } from '../config/socketServer.js';
 
@@ -513,7 +514,10 @@ export const getJobApplicants = async (req: Request, res: Response): Promise<voi
       status: app.status,
       appliedAt: app.appliedAt,
       conversationId: app.conversation?.id ?? null,
-      student: app.student,
+      student: {
+        ...app.student,
+        resumeUrl: signCloudinaryResumeDeliveryUrl(app.student.resumeUrl),
+      },
     }));
 
     res.status(200).json({

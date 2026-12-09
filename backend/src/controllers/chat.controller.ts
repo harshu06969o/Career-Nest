@@ -24,6 +24,7 @@
 import type { Request, Response } from 'express';
 import prisma from '../config/prismaClient.js';
 import { getIO, emitToUser } from '../config/socketServer.js';
+import { signCloudinaryResumeDeliveryUrl } from '../services/resumeUploadSecurity.service.js';
 
 export interface SendMessageDeps {
   db?: typeof prisma;
@@ -187,9 +188,20 @@ export const getConversations = async (req: Request, res: Response): Promise<voi
       },
     });
 
+    const signedConversations = conversations.map((conv) => ({
+      ...conv,
+      application: {
+        ...conv.application,
+        student: {
+          ...conv.application.student,
+          resumeUrl: signCloudinaryResumeDeliveryUrl(conv.application.student.resumeUrl),
+        },
+      },
+    }));
+
     res.status(200).json({
       success: true,
-      data: conversations,
+      data: signedConversations,
     });
   } catch (error) {
     console.error('[Chat Controller] Error in getConversations:', error);
@@ -288,7 +300,16 @@ export const getConversationById = async (req: Request, res: Response): Promise<
 
     res.status(200).json({
       success: true,
-      data: conversation,
+      data: {
+        ...conversation,
+        application: {
+          ...conversation.application,
+          student: {
+            ...conversation.application.student,
+            resumeUrl: signCloudinaryResumeDeliveryUrl(conversation.application.student.resumeUrl),
+          },
+        },
+      },
     });
   } catch (error) {
     console.error('[Chat Controller] Error in getConversationById:', error);

@@ -23,6 +23,7 @@ import {
   canonicalizeStudentPublicId,
   downloadValidatedCloudinaryPdf,
   inspectCloudinaryAssetMetadata,
+  signCloudinaryResumeDeliveryUrl,
   type CloudinaryMetadataInspector,
   type ResumePdfDownloader,
 } from '../services/resumeUploadSecurity.service.js';
@@ -151,6 +152,7 @@ export async function processResumeJob(
         verifiedMeta.secureUrl,
         cloudName,
         options.downloader,
+        canonicalId,
       );
     }
   } catch (err) {
@@ -202,7 +204,7 @@ export async function processResumeJob(
   await job.updateProgress(100);
   emitUserFn(userId, 'resume:parsed', {
     jobId: job.id,
-    resumeUrl: verifiedMeta.secureUrl,
+    resumeUrl: signCloudinaryResumeDeliveryUrl(verifiedMeta.secureUrl) ?? verifiedMeta.secureUrl,
     parsedSkills: savedProfile.parsedSkills,
     experienceYears: savedProfile.experienceYears,
     cgpa: savedProfile.cgpa,

@@ -23,6 +23,7 @@ import {
   issueSignedUploadIntent,
   verifySignedUploadRequest,
   downloadValidatedCloudinaryPdf,
+  signCloudinaryResumeDeliveryUrl,
   setResumeMetadataInspectorForTest,
   setResumeDownloaderForTest,
   setResumeFetchForTest,
@@ -539,6 +540,93 @@ describe('Phase 1 Resume Upload Security, Token Deduplication & Worker Validatio
     } finally {
       server.closeAllConnections?.();
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it('recovers from Cloudinary HTTP 401 blocked-PDF CDN delivery via signed api.cloudinary.com download URL', async () => {
+    const prevKey = process.env['CLOUDINARY_API_KEY'];
+    const prevSecret = process.env['CLOUDINARY_API_SECRET'];
+    process.env['CLOUDINARY_API_KEY'] = '123456789012345';
+    process.env['CLOUDINARY_API_SECRET'] = 'test_cloudinary_api_secret_value';
+
+    try {
+      const issued = issueSignedUploadIntent(studentA);
+      const canonicalUrl = `https://res.cloudinary.com/${cloudName}/raw/upload/v1733600000/${issued.expectedPublicId}`;
+      const validPdf = buildMinimalValidPdfBuffer('Harsh TypeScript PostgreSQL Redis');
+
+      const seenUrls: string[] = [];
+      setResumeFetchForTest(async (input) => {
+        const url = String(input);
+        seenUrls.push(url);
+        if (url.startsWith(`https://res.cloudinary.com/${cloudName}/raw/upload/`)) {
+          return new Response('deny or ACL failure', {
+            status: 401,
+            headers: { 'x-cld-error': 'deny or ACL failure' },
+          });
+        }
+        if (url.startsWith(`https://api.cloudinary.com/v1_1/${cloudName}/raw/download`)) {
+          return new Response(new Uint8Array(validPdf), { status: 200 });
+        }
+        return new Response('unexpected URL', { status: 500 });
+      });
+
+      // Without fallback publicId, 401 must still fail permanently
+      await assert.rejects(downloadValidatedCloudinaryPdf(canonicalUrl, cloudName));
+
+      let persistedUrl = '';
+      let emittedUrl = '';
+      const timings = await processResumeJob(
+        {
+          id: 'resume-401-recovery-test',
+          data: { expectedPublicId: issued.expectedPublicId, userId: studentA },
+          attemptsMade: 0,
+          updateProgress: async () => undefined,
+        },
+        {
+          metadataInspector: async (expectedPublicId) => ({
+            publicId: expectedPublicId,
+            resourceType: 'raw',
+            bytes: validPdf.length,
+            secureUrl: canonicalUrl,
+          }),
+          parseResume: async () => ({
+            skills: ['typescript', 'postgresql'],
+            experienceYears: 1,
+            projects: ['CareerNest'],
+            cgpa: 8.8,
+            college: 'IIIT',
+          }),
+          persistProfile: (async (p: { resumeUrl: string }) => {
+            persistedUrl = p.resumeUrl;
+            return {
+              parsedSkills: ['typescript', 'postgresql'],
+              experienceYears: 1,
+              cgpa: 8.8,
+              college: 'IIIT',
+            };
+          }) as never,
+          emitUserEvent: (_uid, _evt, data) => {
+            emittedUrl = (data as { resumeUrl: string }).resumeUrl;
+          },
+        },
+      );
+
+      assert.ok(timings.totalWorkerMs >= 0);
+      assert.equal(seenUrls.some((u) => u.startsWith(`https://res.cloudinary.com/${cloudName}/raw/upload/`)), true);
+      assert.equal(seenUrls.some((u) => u.startsWith(`https://api.cloudinary.com/v1_1/${cloudName}/raw/download`) && u.includes('signature=')), true);
+      assert.equal(persistedUrl, canonicalUrl);
+      assert.ok(emittedUrl.startsWith(`https://api.cloudinary.com/v1_1/${cloudName}/raw/download`));
+
+      // Signing helper keeps canonical .pdf signed and leaves non-Cloudinary links untouched
+      const apiSigned = signCloudinaryResumeDeliveryUrl(canonicalUrl);
+      assert.ok(apiSigned && apiSigned.includes('/raw/download') && apiSigned.includes('signature='));
+      assert.equal(signCloudinaryResumeDeliveryUrl('https://evil.example.com/a.pdf'), 'https://evil.example.com/a.pdf');
+    } finally {
+      setResumeFetchForTest(null);
+      if (prevKey === undefined) delete process.env['CLOUDINARY_API_KEY'];
+      else process.env['CLOUDINARY_API_KEY'] = prevKey;
+      if (prevSecret === undefined) delete process.env['CLOUDINARY_API_SECRET'];
+      else process.env['CLOUDINARY_API_SECRET'] = prevSecret;
     }
   });
 });

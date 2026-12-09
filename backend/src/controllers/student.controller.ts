@@ -36,6 +36,7 @@ import {
   RESUME_FOLDER,
   deriveDeterministicResumeJobId,
   issueSignedUploadIntent,
+  signCloudinaryResumeDeliveryUrl,
   verifySignedUploadRequest,
 } from '../services/resumeUploadSecurity.service.js';
 
@@ -104,7 +105,13 @@ export const getProfile = async (req: Request, res: Response): Promise<void> => 
       return;
     }
 
-    res.status(200).json({ success: true, data: profile });
+    res.status(200).json({
+      success: true,
+      data: {
+        ...profile,
+        resumeUrl: signCloudinaryResumeDeliveryUrl(profile.resumeUrl),
+      },
+    });
   } catch (error) {
     console.error('[Student Controller] Error in getProfile:', error);
     res.status(500).json({ success: false, message: 'Failed to retrieve profile.' });
@@ -189,10 +196,12 @@ export const updateProfile = async (req: Request, res: Response): Promise<void> 
       },
     });
 
-    res.status(200).json({ 
-      success: true, 
-      message: 'Profile updated successfully.', 
-      data: updated 
+    res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully.',
+      data: updated
+        ? { ...updated, resumeUrl: signCloudinaryResumeDeliveryUrl(updated.resumeUrl) }
+        : updated,
     });
   } catch (error) {
     console.error('[Student Controller] Error in updateProfile:', error);
@@ -514,10 +523,10 @@ export const updateRecruiterProfile = async (req: Request, res: Response): Promi
       select: { id: true, companyName: true, designation: true },
     });
 
-    res.status(200).json({ 
-      success: true, 
-      message: 'Profile updated successfully.', 
-      data: updated 
+    res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully.',
+      data: updated,
     });
   } catch (error) {
     console.error('[Student Controller] Error in updateRecruiterProfile:', error);

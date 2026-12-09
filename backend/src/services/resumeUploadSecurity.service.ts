@@ -85,6 +85,22 @@ export function setResumeFetchForTest(fetchImpl: typeof fetch | null): void {
   activeFetchOverride = fetchImpl;
 }
 
+function ensureCloudinaryConfigured(): { cloudName: string; apiKey: string; apiSecret: string } {
+  const cloudName = process.env['CLOUDINARY_CLOUD_NAME']?.trim() ?? '';
+  const apiKey = process.env['CLOUDINARY_API_KEY']?.trim() ?? '';
+  const apiSecret = process.env['CLOUDINARY_API_SECRET']?.trim() ?? '';
+
+  if (cloudName && apiKey && apiSecret) {
+    cloudinary.config({
+      cloud_name: cloudName,
+      api_key: apiKey,
+      api_secret: apiSecret,
+    });
+  }
+
+  return { cloudName, apiKey, apiSecret };
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -507,6 +523,7 @@ export async function inspectCloudinaryAssetMetadata(
 async function defaultCloudinaryMetadataInspector(
   expectedPublicId: string,
 ): Promise<VerifiedCloudinaryMetadata> {
+  ensureCloudinaryConfigured();
   const resource = (await cloudinary.api.resource(expectedPublicId, {
     resource_type: 'raw',
   })) as {
@@ -533,55 +550,41 @@ async function defaultCloudinaryMetadataInspector(
   };
 }
 
-/**
- * Downloads PDF bytes strictly from an authoritative Cloudinary HTTPS `res.cloudinary.com` URL
- * with explicit redirect rejection (`redirect: 'manual'`), 15s timeout, and cumulative 5 MB byte limit.
- */
-export async function downloadValidatedCloudinaryPdf(
-  secureUrl: string,
+function isTrustedCloudinaryUrl(
+  parsed: URL,
   expectedCloudName: string,
-  customDownloader?: ResumePdfDownloader,
-): Promise<Buffer> {
-  let parsed: URL;
-  try {
-    parsed = new URL(secureUrl);
-  } catch {
-    throw new PermanentResumeValidationError('Invalid download URL.');
-  }
-
+  allowAuthenticatedApiDownload: boolean,
+): boolean {
   if (
     parsed.protocol !== 'https:' ||
-    parsed.hostname !== 'res.cloudinary.com' ||
     parsed.port !== '' ||
     parsed.username !== '' ||
     parsed.password !== '' ||
-    parsed.search !== '' ||
-    parsed.hash !== '' ||
-    !parsed.pathname.startsWith(`/${expectedCloudName}/raw/upload/`)
+    parsed.hash !== ''
   ) {
-    throw new PermanentResumeValidationError(
-      'Blocked download from untrusted host or unexpected Cloudinary path.',
-    );
+    return false;
   }
 
-  const downloader = customDownloader ?? activeDownloaderOverride;
-  if (downloader) {
-    const buf = await downloader(secureUrl, expectedCloudName);
-    if (buf.length === 0 || buf.length > MAX_RESUME_BYTES) {
-      throw new PermanentResumeValidationError(
-        'Downloaded resume size is empty or exceeds 5 MB limit.',
-      );
-    }
-    return buf;
+  if (
+    parsed.hostname === 'res.cloudinary.com' &&
+    parsed.search === '' &&
+    parsed.pathname.startsWith(`/${expectedCloudName}/raw/upload/`)
+  ) {
+    return true;
   }
 
-  const fetchImpl = activeFetchOverride ?? fetch;
-  const response = await fetchImpl(secureUrl, {
-    method: 'GET',
-    redirect: 'manual',
-    signal: AbortSignal.timeout(RESUME_DOWNLOAD_TIMEOUT_MS),
-  });
+  if (
+    allowAuthenticatedApiDownload &&
+    parsed.hostname === 'api.cloudinary.com' &&
+    parsed.pathname === `/v1_1/${expectedCloudName}/raw/download`
+  ) {
+    return true;
+  }
 
+  return false;
+}
+
+async function readBoundedPdfResponse(response: Response): Promise<Buffer> {
   if (response.status >= 300 && response.status < 400) {
     throw new PermanentResumeValidationError('Unsafe HTTP redirect blocked during resume download.');
   }
@@ -636,4 +639,130 @@ export async function downloadValidatedCloudinaryPdf(
     throw new PermanentResumeValidationError('Downloaded resume file is empty.');
   }
   return buffer;
+}
+
+/**
+ * Generates a short-lived signed Cloudinary `raw/download` URL for canonical `.pdf` resumes
+ * stored in PostgreSQL so browser viewing works even when Cloudinary's default account security
+ * blocks unauthenticated PDF CDN delivery (`HTTP 401 deny or ACL failure`).
+ */
+export function signCloudinaryResumeDeliveryUrl(
+  storedUrl: string | null | undefined,
+  ttlSeconds = 3600,
+): string | null {
+  if (!storedUrl) return storedUrl ?? null;
+
+  const { cloudName, apiKey, apiSecret } = ensureCloudinaryConfigured();
+  if (!cloudName || !apiKey || !apiSecret) {
+    return storedUrl;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(storedUrl);
+  } catch {
+    return storedUrl;
+  }
+
+  if (!isTrustedCloudinaryUrl(parsed, cloudName, false)) {
+    return storedUrl;
+  }
+
+  const uploadPrefix = `/${cloudName}/raw/upload/`;
+  const remainder = parsed.pathname.slice(uploadPrefix.length);
+  const versionMatch = remainder.match(/^v\d+\/(.+)$/);
+  const publicId = decodeURIComponent(versionMatch ? versionMatch[1]! : remainder);
+
+  if (!publicId.startsWith(`${RESUME_FOLDER}/`) || !publicId.endsWith('.pdf')) {
+    return storedUrl;
+  }
+
+  return cloudinary.utils.private_download_url(publicId, '', {
+    resource_type: 'raw',
+    type: 'upload',
+    expires_at: Math.floor(Date.now() / 1000) + ttlSeconds,
+  });
+}
+
+/**
+ * Downloads PDF bytes strictly from an authoritative Cloudinary HTTPS URL (`res.cloudinary.com`
+ * CDN or, on `401/403` blocked-PDF accounts, a short-lived signed `api.cloudinary.com` download URL)
+ * with explicit redirect rejection (`redirect: 'manual'`), 15s timeout, and 5 MB streaming limit.
+ */
+export async function downloadValidatedCloudinaryPdf(
+  secureUrl: string,
+  expectedCloudName: string,
+  customDownloader?: ResumePdfDownloader,
+  authenticatedFallbackPublicId?: string,
+): Promise<Buffer> {
+  let parsed: URL;
+  try {
+    parsed = new URL(secureUrl);
+  } catch {
+    throw new PermanentResumeValidationError('Invalid download URL.');
+  }
+
+  if (!isTrustedCloudinaryUrl(parsed, expectedCloudName, false)) {
+    throw new PermanentResumeValidationError(
+      'Blocked download from untrusted host or unexpected Cloudinary path.',
+    );
+  }
+
+  const downloader = customDownloader ?? activeDownloaderOverride;
+  if (downloader) {
+    const buf = await downloader(secureUrl, expectedCloudName);
+    if (buf.length === 0 || buf.length > MAX_RESUME_BYTES) {
+      throw new PermanentResumeValidationError(
+        'Downloaded resume size is empty or exceeds 5 MB limit.',
+      );
+    }
+    return buf;
+  }
+
+  const fetchImpl = activeFetchOverride ?? fetch;
+  const response = await fetchImpl(secureUrl, {
+    method: 'GET',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(RESUME_DOWNLOAD_TIMEOUT_MS),
+  });
+
+  if (
+    (response.status === 401 || response.status === 403) &&
+    authenticatedFallbackPublicId &&
+    authenticatedFallbackPublicId.startsWith(`${RESUME_FOLDER}/`)
+  ) {
+    await response.body?.cancel().catch(() => {});
+    const { apiKey, apiSecret } = ensureCloudinaryConfigured();
+    if (apiKey && apiSecret) {
+      cloudinary.config({
+        cloud_name: expectedCloudName,
+        api_key: apiKey,
+        api_secret: apiSecret,
+      });
+      const signedDownloadUrl = cloudinary.utils.private_download_url(
+        authenticatedFallbackPublicId,
+        '',
+        {
+          resource_type: 'raw',
+          type: 'upload',
+          expires_at: Math.floor(Date.now() / 1000) + 300,
+        },
+      );
+      const signedParsed = new URL(signedDownloadUrl);
+      if (!isTrustedCloudinaryUrl(signedParsed, expectedCloudName, true)) {
+        throw new PermanentResumeValidationError(
+          'Signed Cloudinary fallback URL failed origin validation.',
+        );
+      }
+
+      const authResp = await fetchImpl(signedDownloadUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(RESUME_DOWNLOAD_TIMEOUT_MS),
+      });
+      return readBoundedPdfResponse(authResp);
+    }
+  }
+
+  return readBoundedPdfResponse(response);
 }
