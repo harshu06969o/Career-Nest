@@ -4,6 +4,7 @@
 
 **Full-Stack Campus Placement & Recruitment Platform with Async AI Resume Parsing, High-Throughput Redis Caching, and Real-Time Chat**
 
+[![CareerNest CI](https://img.shields.io/github/actions/workflow/status/harshu06969o/Career-Nest/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/harshu06969o/Career-Nest/actions/workflows/ci.yml)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16+-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![Prisma ORM](https://img.shields.io/badge/Prisma-6.x-2D3748?style=for-the-badge&logo=prisma&logoColor=white)](https://www.prisma.io)
 [![Redis](https://img.shields.io/badge/Redis-Upstash-DC382D?style=for-the-badge&logo=redis&logoColor=white)](https://upstash.com)
@@ -465,8 +466,8 @@ career-nest/
 
 ### 1. Clone & Configure Environment
 ```bash
-git clone https://github.com/yourusername/careernest.git
-cd careernest
+git clone https://github.com/harshu06969o/Career-Nest.git
+cd Career-Nest
 
 cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env
