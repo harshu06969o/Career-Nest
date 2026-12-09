@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-ssr/
+*.tsbuildinfo
+
+# Environment & secrets (keep templates tracked)
+.env
+.env.*
+!.env.example
+
+# Generated benchmark dumps & uploads
+backend/benchmarks/results/
+benchmarks/results/
+uploads/
+coverage/
+
+# Logs & OS/editor artifacts
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/

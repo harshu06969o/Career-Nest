@@ -1,71 +1,90 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { useAuthStore }     from './store/authStore';
-import Layout               from './components/Layout';
-import ProtectedRoute       from './components/ProtectedRoute';
-import Landing              from './pages/Landing';
-import Auth                 from './pages/Auth';
-import OAuthCallback        from './pages/OAuthCallback';
-import AuthSetup            from './pages/AuthSetup';
-import StudentDashboard     from './pages/student/Dashboard';
-import RecruiterDashboard   from './pages/recruiter/Dashboard';
-import AdminDashboard       from './pages/admin/Dashboard';
+/**
+ * ============================================================================
+ * ROOT CLIENT ROUTER (App.tsx)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Configures client-side routing for the Single Page Application (SPA).
+ * - Implements role-based access control (RBAC) via nested `<ProtectedRoute>` wrappers:
+ *   * `/student` is strictly accessible to students.
+ *   * `/recruiter` is accessible to recruiters and admins.
+ *   * `/admin` is strictly accessible to admins.
+ * - Handles public routes (`/`, `/auth`, `/auth/callback`, `/auth/setup`).
+ * - Automatically redirects logged-in users away from `/auth` to their respective dashboards.
+ * - Captures invalid paths via a catch-all wildcard (`*`) and redirects to `/`.
+ * 
+ * ROUTING ARCHITECTURE:
+ * 1. `<BrowserRouter>`: Enables HTML5 History API navigation without full-page reloads.
+ * 2. `<Layout>`: Shared application shell (navigation bar, notification bell, live chat drawer).
+ * 3. `<ProtectedRoute>`: Guard component that inspects Zustand auth state (`isAuth`, `user.role`).
+ * 
+ * CONNECTS TO:
+ * - Auth Store (`./store/authStore`): Reads user authentication status and role
+ * - Layout Shell (`./components/Layout`): Persistent header & drawer wrapper
+ * - Protected Route Guard (`./components/ProtectedRoute`): Security gatekeeper
+ * ============================================================================
+ */
 
-// =============================================================================
-// App — Root Router
-// =============================================================================
-// Route structure:
-//   /             → Landing (public)
-//   /auth         → Auth login/register (public; redirects if already logged in)
-//   /auth/callback→ OAuthCallback — processes JWT from Google redirect (public)
-//   /auth/setup   → AuthSetup — role/profile setup for new Google users (public)
-//   /student/*    → Student pages (STUDENT role only)
-//   /recruiter/*  → Recruiter pages (RECRUITER role only)
-//   /admin/*      → Admin pages (ADMIN role only)
-// =============================================================================
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { useAuthStore } from './store/authStore';
+import Layout from './components/Layout';
+import ProtectedRoute from './components/ProtectedRoute';
+import Landing from './pages/Landing';
+import Auth from './pages/Auth';
+import OAuthCallback from './pages/OAuthCallback';
+import AuthSetup from './pages/AuthSetup';
+import StudentDashboard from './pages/student/Dashboard';
+import RecruiterDashboard from './pages/recruiter/Dashboard';
+import AdminDashboard from './pages/admin/Dashboard';
+
 export default function App() {
   const { isAuth, user } = useAuthStore();
+
+  /**
+   * Helper function to determine where a logged-in user should land.
+   */
+  const getDashboardPath = (): string => {
+    if (user?.role === 'STUDENT') return '/student';
+    if (user?.role === 'ADMIN') return '/admin';
+    return '/recruiter';
+  };
 
   return (
     <BrowserRouter>
       <Routes>
-        {/* ── Global Layout wraps everything ─────────────────────────────── */}
+        {/* Shared Layout wraps all application pages */}
         <Route element={<Layout />}>
           
-          {/* Public routes */}
+          {/* 1. PUBLIC MARKETING LANDING PAGE */}
           <Route path="/" element={<Landing />} />
+
+          {/* 2. AUTHENTICATION (LOGIN / SIGNUP) PAGE */}
+          {/* If the user is already authenticated, redirect them directly to their dashboard */}
           <Route
             path="/auth"
             element={
-              // Already logged in → redirect to their dashboard
-              isAuth ? (
-                <Navigate
-                  to={user?.role === 'STUDENT' ? '/student' : user?.role === 'ADMIN' ? '/admin' : '/recruiter'}
-                  replace
-                />
-              ) : (
-                <Auth />
-              )
+              isAuth ? <Navigate to={getDashboardPath()} replace /> : <Auth />
             }
           />
 
-          {/* OAuth callback pages — always public, no redirect-if-logged-in guard */}
+          {/* 3. GOOGLE OAUTH HANDSHAKE & ONBOARDING ROUTES */}
           <Route path="/auth/callback" element={<OAuthCallback />} />
-          <Route path="/auth/setup"    element={<AuthSetup />} />
+          <Route path="/auth/setup" element={<AuthSetup />} />
 
-          {/* Authenticated routes */}
+          {/* 4. PROTECTED APPLICATION ROUTES (REQUIRES VALID LOGIN) */}
           <Route element={<ProtectedRoute />}>
             
-            {/* Student routes */}
+            {/* Student Dashboard (Role: STUDENT) */}
             <Route element={<ProtectedRoute allowedRoles={['STUDENT']} />}>
               <Route path="/student" element={<StudentDashboard />} />
             </Route>
 
-            {/* Recruiter routes */}
+            {/* Recruiter Dashboard (Role: RECRUITER or ADMIN) */}
             <Route element={<ProtectedRoute allowedRoles={['RECRUITER', 'ADMIN']} />}>
               <Route path="/recruiter" element={<RecruiterDashboard />} />
             </Route>
 
-            {/* Admin routes */}
+            {/* Admin Dashboard (Role: ADMIN) */}
             <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
               <Route path="/admin" element={<AdminDashboard />} />
             </Route>
@@ -73,7 +92,7 @@ export default function App() {
           </Route>
         </Route>
 
-        {/* Catch-all */}
+        {/* 5. CATCH-ALL WILDCARD (REDIRECTS UNKNOWN ROUTES TO HOME) */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

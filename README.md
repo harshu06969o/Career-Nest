@@ -2,7 +2,7 @@
 
 # CareerNest
 
-**Distributed Campus Recruitment & Placement Platform**
+**Full-Stack Campus Placement & Recruitment Platform with Async AI Resume Parsing, High-Throughput Redis Caching, and Real-Time Chat**
 
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16+-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![Prisma ORM](https://img.shields.io/badge/Prisma-6.x-2D3748?style=for-the-badge&logo=prisma&logoColor=white)](https://www.prisma.io)
@@ -13,21 +13,18 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x%2F6.x-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Google Gemini](https://img.shields.io/badge/Gemini-3.1_Flash_Lite-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.x-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)](https://tailwindcss.com)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
 
-<br />
-
-A production-grade web platform for automated campus placements. Built with asynchronous queue workers (BullMQ + Redis), schema-constrained structured generation via Google Gemini (`gemini-3.1-flash-lite`), in-memory skill recall scoring with alias normalization, and full-duplex bidirectional communication (Socket.io) backed by PostgreSQL and Prisma ORM.
+CareerNest connects **Students**, **Recruiters**, and **Campus Placement Admins** in one end-to-end recruitment platform. Students upload PDF resumes (parsed asynchronously by BullMQ + Google Gemini), get ranked against active jobs deterministically in memory, apply under strict database duplicate protection, and chat live with recruiters once shortlisted.
 
 <p align="center">
+  <a href="#-interface-overview">Screenshots</a> •
+  <a href="#-how-careernest-works">How It Works</a> •
   <a href="#-system-architecture">Architecture</a> •
-  <a href="#-core-engineering-capabilities">Capabilities</a> •
-  <a href="#-algorithmic-matching-engine--scoring-model">Matching Model</a> •
-  <a href="#-real-time-websocket-engine">WebSockets</a> •
-  <a href="#-database-schema--erd">Data Model</a> •
-  <a href="#-rest-api-specification">REST APIs</a> •
-  <a href="#-local-development-setup">Setup Guide</a> •
-  <a href="#-empirical-benchmarks--system-invariants">Benchmarks</a>
+  <a href="#-engineering-deep-dive">Deep Dive</a> •
+  <a href="#-database-schema--erd">Database</a> •
+  <a href="#-rest-api--websocket-contracts">API & Socket Contracts</a> •
+  <a href="#-verified-benchmarks--testing">Benchmarks & Tests</a> •
+  <a href="#-local-setup-guide">Local Setup</a>
 </p>
 
 </div>
@@ -38,9 +35,31 @@ A production-grade web platform for automated campus placements. Built with asyn
 
 | | |
 |:---:|:---:|
-| ![Landing Page](screenshots/landing.png) <br /> **Public Portal** — Role-based entry points and institutional statistics | ![Auth Page](screenshots/auth-login.png) <br /> **Authentication** — Email/password credentials & Google OAuth 2.0 social sync |
-| ![Student Dashboard](screenshots/student-dashboard.png) <br /> **Student Portal** — Algorithmic match feed, application tracker, resume analyzer | ![Recruiter Dashboard](screenshots/recruiter-dashboard.png) <br /> **Recruiter Portal** — Natural language job creation & ranked candidate pipeline |
-| ![Skill Gap Analysis](screenshots/student-dashboard-bottom.png) <br /> **Skill Gap Engine** — In-memory set-difference identifying missing competencies | ![Admin Panel](screenshots/admin-dashboard.png) <br /> **Admin Overview** — Aggregated campus recruitment metrics and placement monitoring |
+| ![Landing Page](screenshots/landing.png) <br /> **Landing Portal** — Role-based onboarding and platform overview | ![Auth Page](screenshots/auth-login.png) <br /> **Authentication** — Email/password credentials and Google OAuth 2.0 SSO |
+| ![Student Dashboard](screenshots/student-dashboard.png) <br /> **Student Dashboard** — Personalized match scores, direct resume upload, and application tracking | ![Recruiter Dashboard](screenshots/recruiter-dashboard.png) <br /> **Recruiter Dashboard** — AI-extracted job criteria and ranked applicant review |
+| ![Skill Gap Analysis](screenshots/student-dashboard-bottom.png) <br /> **Skill Gap Breakdown** — Deterministic skill matching and missing skill feedback | ![Admin Panel](screenshots/admin-dashboard.png) <br /> **Admin Overview** — Campus-wide job, student, and application metrics |
+
+---
+
+## 🧭 How CareerNest Works (User Flows)
+
+CareerNest models three distinct roles under a shared PostgreSQL + Redis + Socket.IO backend:
+
+1. **Students (`STUDENT`)**
+   - Sign up via email/password or **Google OAuth 2.0** (picking role and academic details on `/auth/setup` for first-time OAuth logins).
+   - Upload a PDF resume directly from the browser to **Cloudinary CDN** using a short-lived HMAC-signed `uploadToken`.
+   - Express immediately validates the signature and returns **HTTP `202 Accepted`**, while a **BullMQ worker** validates the uploaded binary PDF, extracts text, calls **Google Gemini (`gemini-3.1-flash-lite`)** to populate structured skills, CGPA, projects, and experience, saves the verified `resumeUrl` to PostgreSQL, and pushes a live Socket.IO event (`resume:parsed`) to refresh the dashboard.
+   - Browse the cached job feed (`GET /api/jobs`) or ranked matches (`GET /api/eligibility/matches`), see exact skill gaps, apply to qualifying roles (`matchScore >= 50%`), and receive email + live status updates.
+   - Once shortlisted (`SHORTLISTED`), a private 1-on-1 real-time chat channel opens automatically with the recruiter.
+
+2. **Recruiters (`RECRUITER`)**
+   - Paste an unstructured job description (`POST /api/jobs`); Gemini runs **once at creation** to extract `requiredSkills`, saving structured criteria in PostgreSQL and invalidating the Redis job-feed cache.
+   - Review applicants for each job sorted descending by `matchScore` (`GET /api/jobs/:jobId/applicants`).
+   - Shortlist or reject candidates (`PATCH /api/jobs/applications/:id/status`); shortlisting atomically provisions a 1-on-1 `Conversation` and alerts the student over Socket.IO.
+
+3. **Placement Cell Admins (`ADMIN`)**
+   - Protected registration (`ADMIN_SECRET` verification; blocked on public OAuth onboarding).
+   - Full platform analytics (`GET /api/jobs/admin-stats`) plus administrative oversight across recruiter postings (`RECRUITER` + `ADMIN` routes).
 
 ---
 
@@ -48,165 +67,137 @@ A production-grade web platform for automated campus placements. Built with asyn
 
 ```mermaid
 flowchart TB
-    subgraph ClientLayer["Frontend Client (React 19 + TypeScript + Vite + Tailwind CSS 4)"]
-        UI["User Interface\n(Tailwind CSS 4 + Lucide Icons)"]
-        Store["State Management\n(Zustand: useAuthStore, useChatStore)"]
-        SocketClient["Socket.io Client Engine\n(Auto-reconnect, Handshake Auth, Heartbeat)"]
-        AudioEngine["Web Audio API\n(Synthesized D5 to A5 Tone Chimes)"]
+    subgraph Client["Frontend (React 19 + TypeScript + Vite + Tailwind CSS 4)"]
+        UI["Role Dashboards\n(Student / Recruiter / Admin)"]
+        State["Zustand Stores\n(useAuthStore, useChatStore)"]
+        ChatUI["Optimistic LiveChatDrawer\n(tempId Deduplication + Retry)"]
+        Audio["Web Audio API Chime\n(Synthesized D5 to A5 Tone)"]
     end
 
-    subgraph GatewayLayer["API & WebSocket Gateway (Node.js + Express 5)"]
-        HTTPGateway["Express REST Gateway\n(Helmet, RateLimiter, CORS, JWT Auth Guard)"]
-        SocketGateway["Socket.io Server\n(Multi-tenant Rooms, In-Memory Presence)"]
+    subgraph Edge["External Edge & AI"]
+        Cloudinary["Cloudinary Raw CDN\n(Direct Browser PDF Upload)"]
+        GoogleOAuth["Google OAuth 2.0\n(Passport Strategy)"]
+        Gemini["Google Gemini 3.1 Flash Lite\n(Schema-Locked JSON Output)"]
+        SMTP["SMTP / Optional Twilio\n(Fire-and-Forget Alerts)"]
     end
 
-    subgraph ProcessingLayer["Background Processing & Matching Engine"]
-        BullWorker["BullMQ Worker (Concurrency: 5)\n(resumeParser.worker.ts)"]
-        MatcherEngine["Weighted Recall Matcher\n(In-Memory Set Intersection + Alias Normalization)"]
+    subgraph Gateway["Backend Gateway (Node.js + Express 5 + Socket.IO)"]
+        REST["REST API\n(Helmet, CORS, Split Rate Limiters, JWT & RBAC)"]
+        WS["Socket.IO Server\n(JWT Handshake, DB Room AuthZ, Scoped Presence)"]
+        Matcher["In-Memory Matcher\n(70% Skills, 15% CGPA, 15% Exp)"]
     end
 
-    subgraph StorageLayer["Data & Persistence Mesh"]
-        Postgres[(PostgreSQL Primary DB\nRelational Schema via Prisma ORM)]
-        RedisCache[(Redis Cluster / Upstash\nCache-Aside Store & BullMQ Broker)]
-        CloudinaryCDN[("Cloudinary Object Storage\n(Raw PDF Binary Storage)")]
+    subgraph AsyncData["Persistence, Cache & Queue Mesh"]
+        Postgres[("PostgreSQL (Prisma 6)\nComposite Indexes, Unique Constraints, Transactions")]
+        Redis[("Redis\n4-Conn Read Pool, Gzip Cache, OAuth Codes, BullMQ Broker")]
+        Worker["BullMQ Worker (Concurrency: 5)\nMetadata + SSRF Download + PDF Firewall -> Gemini"]
     end
 
-    subgraph ExternalServices["External Cloud Services"]
-        Gemini["Google Gemini 3.1 Flash Lite\n(Structured JSON Output via @google/genai)"]
-        Nodemailer["SMTP Service\n(Transactional Application Confirmations)"]
-    end
+    UI --> State --> REST
+    UI -->|"1. Signed Upload"| Cloudinary
+    UI -->|"2. Submit publicId + uploadToken"| REST
+    UI <-->|"Authenticated WebSockets"| WS
+    WS --> Audio
 
-    %% Client Layer Connections
-    UI --> Store
-    Store --> HTTPGateway
-    UI --> SocketClient
-    SocketClient <--> SocketGateway
-    SocketClient --> AudioEngine
+    REST -->|"Google Redirect + Single-Use Code"| GoogleOAuth
+    REST --> Postgres
+    REST <-->|"Gzip Cache / Epoch Guard / OAuth Codes"| Redis
+    REST --> Matcher
+    REST -->|"Enqueue Deterministic Job ID (HTTP 202)"| Redis
 
-    %% Gateway Routing
-    HTTPGateway --> Postgres
-    HTTPGateway --> RedisCache
-    HTTPGateway --> BullWorker
-    HTTPGateway --> MatcherEngine
+    Worker -->|"3. Fetch Metadata & Stream <= 5 MB"| Cloudinary
+    Worker -->|"4. Validate %PDF- + pdf-parse First"| Gemini
+    Worker -->|"5. Save Verified URL & Skills"| Postgres
+    Worker -.->|"emit('resume:parsed')"| WS
 
-    %% Worker Data Pipeline
-    BullWorker --> CloudinaryCDN
-    BullWorker --> Gemini
-    BullWorker --> Postgres
-    BullWorker -.->|"emit('resume:parsed')"| SocketGateway
-
-    %% Event Dispatches
-    HTTPGateway -.->|"emit('chat:message'), emit('notification:new')"| SocketGateway
-    HTTPGateway -.->|"Fire-and-Forget Transactional Email"| Nodemailer
+    REST -.->|"After $transaction Commit"| WS
+    REST -.->|"Non-Blocking Email"| SMTP
 ```
 
 ---
 
-## 🌟 Core Engineering Capabilities
+## 🔧 Engineering Deep Dive
 
-### 1. Asynchronous Resume Ingestion Pipeline (BullMQ + Redis)
-- **Decoupled Request-Response Cycle**: Resume uploads return HTTP `202 Accepted` within `<130ms`. Binary streaming and AI inference are offloaded to an asynchronous background worker pool.
-- **Worker Execution Flow (`resumeParser.worker.ts`)**:
-  1. Multer streams PDF bytes directly to Cloudinary in-memory without local filesystem writes (`upload.middleware.ts`).
-  2. The upload handler enqueues a job `{ resumeUrl, userId }` in the `resume-parse` BullMQ queue.
-  3. BullMQ background workers (configured for 5 concurrent jobs) fetch the PDF buffer, extract text using `pdf-parse@2.x`, and truncate payload text to 8,000 characters to prevent token overrun.
-  4. The worker invokes Google Gemini (`gemini-3.1-flash-lite`) using strictly enforced JSON Controlled Generation via `@google/genai`.
-  5. Extracted data (`parsedSkills`, `experienceYears`, `projects`, `cgpa`, `college`) is atomically upserted into PostgreSQL via Prisma.
-  6. The worker emits `resume:parsed` over Socket.io directly to the candidate's personal user room (`user:<userId>`), refreshing candidate state without page reloads.
+### 1. Fast & Hardened Resume Ingestion Pipeline (`HTTP 202` + Worker Firewall)
 
-### 2. Single-Pass Job Criteria Extraction (Zero Recurring LLM Cost)
-- **Single-Inference Ingestion**: When a recruiter submits an unstructured job description, `parseJobDescription` invokes `gemini-3.1-flash-lite` with `JOB_RESPONSE_SCHEMA` exactly once.
-- **Persistent Structured Requirements**: Extracted `requiredSkills`, `minCgpa`, and `minExperience` are stored in the relational `jobs` table.
-- **Zero API Footprint on Search**: Candidate eligibility calculation and ranking operate purely on stored structured fields using local in-memory algorithms, incurring zero external LLM API cost during job browsing or application matching.
+Routing 5 MB PDF uploads through Express and waiting synchronously for Cloudinary metadata, PDF parsing, and LLM extraction bloats API latency (`~1.46 s` median when validation lived in the HTTP request). CareerNest separates **fast admission** from **deep binary verification**:
 
-### 3. Relational Persistence & Referential Integrity (PostgreSQL + Prisma)
-- **ACID Invariants & Foreign Key Constraints**: All relational entities enforce strict cascade deletes (`onDelete: Cascade`), ensuring that removing a parent job cleanly purges associated applications, conversations, and chat messages without leaving orphaned records.
-- **Race Condition Prevention**: A composite unique index `@@unique([studentId, jobId])` on the `applications` table guarantees idempotency. Concurrent double-click submissions trigger a PostgreSQL unique constraint violation (`P2002`), guaranteeing exactly one recorded application.
+1. **Signed Upload Intent (`GET /api/student/resume-signature`):** Express issues both a Cloudinary upload signature scoped to `careernest_resumes/resume_<userId>_...pdf` and a server-signed **HMAC-SHA256 `uploadToken`** bound to `{ userId, expectedPublicId, nonce, exp }` (computed locally in `< 0.1 ms` with zero Redis/DB calls).
+2. **Direct Browser-to-CDN Upload:** The browser streams the PDF directly to Cloudinary CDN (`raw` resource type), never touching Express RAM.
+3. **Sub-200 ms Admission (`POST /api/student/resume`):** Express verifies `uploadToken` via canonical UTF-8 `crypto.timingSafeEqual`, checks user ownership and `publicId` parity, derives a **deterministic BullMQ `jobId`** from the token's `nonce` (`resume-<sha256(nonce)>`), and returns **HTTP `202 Accepted` (`188 ms` median, `215 ms` p95)**. Duplicate concurrent submissions carrying the same `uploadToken` collapse cleanly to one queue job (job retention `age: 86,400s` exceeds the 15-minute token TTL with no count-based premature eviction).
+4. **Worker Security Firewall (`resumeParser.worker.ts`):** Before Gemini ever runs, the BullMQ worker:
+   - Fetches authoritative asset metadata from Cloudinary (`resource_type === 'raw'`, exact `publicId`, `0 < bytes <= 5 MB`).
+   - Downloads strictly from `https://res.cloudinary.com/<cloudName>/raw/upload/...` with `redirect: 'manual'` (blocking open redirects/SSRF), `15s` timeout, and a cumulative `5 MB` streaming byte limit.
+   - Verifies genuine `%PDF-` header bytes and structural `pdf-parse` integrity (`>= 1` readable page, `>= 20` extracted text chars).
+   - Rejects spoofed HTML, wrong asset types, corrupt PDFs, or empty scans immediately via BullMQ **`UnrecoverableError`** (zero wasted retries, **zero Gemini calls**), emits `resume:parse-failed`, and only persists `resumeUrl` to PostgreSQL once validation and Gemini extraction succeed.
+5. **Transient Retries & Fallback Polling:** Genuine transient failures (e.g., Gemini HTTP 429 rate limits) retry automatically via BullMQ (`attempts: 3` = 1 initial + 2 retries with `3,000 ms` exponential backoff), while the frontend receives `resume:parsed` over Socket.IO with a 3-second polling fallback on `GET /api/student/resume-status/:jobId`.
 
-### 4. Direct 1-on-1 Messaging Engine (Socket.io)
-- **State-Gated Channel Activation**: Communication channels between students and recruiters activate automatically when an application status is transitioned to `SHORTLISTED`.
-- **Presence & State Tracking**:
-  - **Presence Monitoring**: Tracks connected sockets in an in-memory `Map<string, Set<string>>`. Emits `presence:update` only when a user's active session count transitions across boundary states (0 $\to$ 1 or 1 $\to$ 0).
-  - **Typing Indicator Relay**: Relays `chat:typing` events to the active room `conversation:<conversationId>` as `chat:peer_typing`.
-  - **Read Receipts**: The `chat:mark_read` event executes a batch database update (`isRead = true`, `readAt = NOW()`) on incoming unread messages and broadcasts `chat:read_receipt` to the room.
-  - **Real-Time Delivery**: Messages are persisted to PostgreSQL and broadcast to channel subscribers (`chat:message`), while simultaneously pushing in-app notification records and unread increments (`chat:unread_increment`) to the recipient's personal room.
+### 2. High-Throughput Job Feed (`GET /api/jobs`: PostgreSQL Composite Indexes + Gzip Redis Cache)
 
-### 5. In-App Notification Center & Native Audio Synthesis
-- **Centralized Event Log**: Tracks transactional events (`APPLICATION_SHORTLISTED`, `APPLICATION_REJECTED`, `NEW_APPLICATION_RECEIVED`, `NEW_CHAT_MESSAGE`, `CAMPUS_ANNOUNCEMENT`) with indexed lookups on `[userId, isRead]`.
-- **Zero-Dependency Acoustic Synthesis**: Emits an audible notification cue using the native **Web Audio API** ($587.33\text{ Hz} \to 880\text{ Hz}$, musical notes D5 $\to$ A5 via an exponential decay envelope), eliminating external audio file assets and network 404 risks.
+- **Sort-Free PostgreSQL Composite Indexes:** Migration `20261206133000_add_composite_indexes` replaces single-column indexes with exact query-aligned composite indexes:
+  - `jobs("isActive", "createdAt" DESC)` (`jobs_isActive_createdAt_idx`)
+  - `jobs("recruiterId", "createdAt" DESC)` (`jobs_recruiterId_createdAt_idx`)
+  - `applications("jobId", "matchScore" DESC)` (`applications_jobId_matchScore_idx`)
+  Live `EXPLAIN (ANALYZE, BUFFERS)` confirms `Index Scan` with **zero `Sort` nodes** (`0.04–0.14 ms` DB planner execution).
+- **Gzip Cache Storage + Prebuilt Envelope Buffers (`jobCache.service.ts`):**
+  - Instead of storing `~94.5 KB` raw JSON strings and re-parsing/re-stringifying on every hit, Redis stores a **gzip-compressed** prebuilt envelope buffer (`jobs:all` = **`5,397 bytes` vs `94,455 bytes` uncompressed — `94.29%` reduction**).
+  - Clients sending `Accept-Encoding: gzip` receive the compressed buffer directly (`Content-Encoding: gzip`, `Vary: Accept-Encoding`, zero double compression); uncompressed clients get a single native `zlib.gunzip` pass without `JSON.parse()` or `JSON.stringify()`.
+- **4-Connection Persistent Redis Read Pool (`redisClient.ts`):** Eliminates single-socket TLS head-of-line stalling under concurrent bursts (`REDIS_READ_POOL_SIZE=4` default) while keeping `commandTimeout: 1_000` and routing only to sockets in `'ready'` state.
+- **Singleflight Coalescing & Epoch Stale-Fill Protection:**
+  - Concurrent cold misses collapse into **one PostgreSQL query** (`inFlightDbRefill`).
+  - Mutations (`POST/PATCH/DELETE /api/jobs`, `POST /api/eligibility/apply/:jobId`) execute an atomic Redis `MULTI` (`INCR jobs:epoch` + `DEL jobs:all`). A conditional Lua fill script (`CONDITIONAL_SETEX_LUA`) aborts writing a slow DB refill if `jobs:epoch` incremented mid-flight.
+  - On Redis outage or timeout, `safeRedisGetBuffer` fails open cleanly to PostgreSQL with HTTP `200`.
 
----
+### 3. Deterministic Candidate-Job Matching & Duplicate Concurrency Safety
 
-## 🎯 Algorithmic Matching Engine & Scoring Model
+The matching engine (`matcher.service.ts`) computes candidate eligibility synchronously in Node.js memory with zero per-match LLM API calls:
 
-The matching engine (`matcher.service.ts`) executes synchronously in-process without I/O or network overhead.
+$$\text{Match Score} = \text{round}\Big( 100 \times \big( 0.70 \times S_{\text{skills}} + 0.15 \times S_{\text{cgpa}} + 0.15 \times S_{\text{exp}} \big) \Big)$$
 
-### Scoring Formula
+- **Skill Recall ($S_{\text{skills}} \in [0, 1]$, 70% weight):** Measures fraction of job-required skills covered by the candidate (`matched / required`, or `1.0` when a job specifies no required skills) after canonical normalization via `SKILL_ALIASES` (e.g., `ts` -> `typescript`, `k8s` -> `kubernetes`, `postgres` -> `postgresql`, `dsa` -> `data structures and algorithms`). Uses recall rather than Jaccard similarity so candidates are never penalized for knowing extra skills.
+- **CGPA Score Component ($S_{\text{cgpa}} \in \{0, 1\}$, 15% weight):** Awards `1.0` if `minCgpa <= 0` or `student.cgpa >= minCgpa`, otherwise `0.0`. Importantly, CGPA is a weighted component, not a hard standalone gate — candidates below `minCgpa` can still clear the **`APPLY_THRESHOLD = 50%`** minimum application threshold if their skills and experience score strongly.
+- **Experience Score Component ($S_{\text{exp}} \in [0, 1]$, 15% weight):** Scales proportionally as $\min(\max(\text{exp}_{\text{candidate}}, 0) / \text{minExp}_{\text{job}}, 1)$ (or `1.0` when `minExp == 0`).
+- **Pre-Normalized Batch Mode:** `prepareStudentMatcher` builds the student's `Set<string>` once before ranking all active jobs in `GET /api/eligibility/matches`.
+- **Database-Level Duplicate Prevention:** `Application` enforces a compound PostgreSQL `UNIQUE INDEX` on `("studentId", "jobId")` (`applications_studentId_jobId_key`). Under simultaneous application bursts, Postgres atomically raises `23505` / Prisma `P2002`, which `checkAndApply` maps cleanly to **HTTP `409 Conflict`**.
 
-$$\text{Final Score} = \text{round}\left( 100 \times \left( 0.70 \times S_{\text{skills}} + 0.15 \times S_{\text{cgpa}} + 0.15 \times S_{\text{exp}} \right) \right)$$
+### 4. Real-Time Idempotent Chat, Authorized Presence & Optimistic UI
 
-Where:
+```mermaid
+sequenceDiagram
+    participant UI as Frontend (LiveChatDrawer)
+    participant API as Express (/api/chat)
+    participant PG as PostgreSQL ($transaction)
+    participant WS as Socket.IO Gateway
 
-#### 1. Skill Recall Score ($S_{\text{skills}} \in [0, 1]$)
-Rather than raw Jaccard similarity ($\frac{|A \cap B|}{|A \cup B|}$), which penalizes candidates for possessing extra skills beyond the requirements, the platform calculates **Skill Coverage / Recall**:
+    UI->>UI: Render message immediately with tempId (status: "sending")
+    UI->>API: POST /messages { content, tempId }
+    API->>PG: Begin $transaction (ChatMessage + Conversation + Notification)
+    alt Duplicate tempId with SAME content
+        PG-->>API: P2002 caught -> return existing message (HTTP 200 deduplicated)
+    else Duplicate tempId with DIFFERENT content
+        PG-->>API: P2002 caught -> reject conflict (HTTP 409)
+    else First Commit Succeeds
+        PG-->>API: Commit complete
+        API->>WS: Emit chat:message (conversation:<id>) & notification:new (user:<id>)
+        API-->>UI: HTTP 201 { data, tempId }
+        UI->>UI: Reconcile tempId -> persisted DB id (status: "sent")
+    end
+```
 
-$$S_{\text{skills}} = \begin{cases} 1.0 & \text{if } |\text{Skills}_{\text{job}}| = 0 \\ 0.0 & \text{if } |\text{Skills}_{\text{candidate}}| = 0 \\ \frac{|\text{Skills}_{\text{candidate}} \cap \text{Skills}_{\text{job}}|}{|\text{Skills}_{\text{job}}|} & \text{otherwise} \end{cases}$$
-
-#### 2. Skill Normalization & Alias Dictionary
-Before computing the set intersection, all skills are sanitized and mapped to canonical representations using `SKILL_ALIASES`. For example:
-- `dsa`, `data structures`, `algorithms` $\longrightarrow$ `data structures and algorithms`
-- `k8s`, `kube` $\longrightarrow$ `kubernetes`
-- `rest api`, `restful`, `restful apis`, `rest` $\longrightarrow$ `rest api`
-- `postgres`, `postgresql` $\longrightarrow$ `postgresql`
-- `mongo` $\longrightarrow$ `mongodb`
-
-#### 3. CGPA Hard Filter ($S_{\text{cgpa}} \in \{0, 1\}$)
-$$S_{\text{cgpa}} = \begin{cases} 1.0 & \text{if } \text{minCgpa}_{\text{job}} = 0 \lor \text{cgpa}_{\text{candidate}} \ge \text{minCgpa}_{\text{job}} \\ 0.0 & \text{otherwise} \end{cases}$$
-
-#### 4. Experience Soft Filter ($S_{\text{exp}} \in [0, 1]$)
-$$S_{\text{exp}} = \begin{cases} 1.0 & \text{if } \text{minExp}_{\text{job}} = 0 \\ \min\left(1.0, \frac{\text{exp}_{\text{candidate}}}{\text{minExp}_{\text{job}}}\right) & \text{otherwise} \end{cases}$$
-
-#### 5. Eligibility Threshold Gate
-Candidates must reach `APPLY_THRESHOLD = 50%` to submit an application via `POST /api/eligibility/apply/:jobId`. Applications failing this gate are rejected before database commit.
-
----
-
-## 📡 Real-Time WebSocket Engine
-
-The WebSocket server (`socketServer.ts`) runs on the shared HTTP listener, authenticating connections via JWT headers/handshake auth before establishing socket sessions.
-
-### Multi-Tenant Room Isolation
-
-| Room Scope | Naming Convention | Access Boundary | Purpose |
-|:---|:---|:---|:---|
-| **User Room** | `user:<userId>` | Authenticated user session | Targeted alerts, parser completion notices, unread counter increments |
-| **Conversation Room** | `conversation:<convId>` | Recruiter and candidate of the shortlisted application | Bidirectional 1-on-1 messaging, typing states, read receipts |
-
-### Socket.io Event Contract
-
-| Event Name | Direction | Payload Contract | Description |
-|:---|:---:|:---|:---|
-| `chat:join` | Client ➔ Server | `{ conversationId: string }` | Joins a conversation room. |
-| `chat:leave` | Client ➔ Server | `{ conversationId: string }` | Leaves a conversation room. |
-| `chat:typing` | Client ➔ Server | `{ conversationId: string, isTyping: boolean }` | Broadcasts typing status to active room. |
-| `chat:peer_typing` | Server ➔ Client | `{ conversationId: string, userId: string, isTyping: boolean }` | Relays typing indicator to room counterpart. |
-| `chat:mark_read` | Client ➔ Server | `{ conversationId: string }` | Updates message read status in database and triggers receipt dispatch. |
-| `chat:read_receipt` | Server ➔ Client | `{ conversationId: string, readBy: string, readAt: string }` | Notifies sender of message read confirmation. |
-| `chat:message` | Server ➔ Client | `ChatMessage & { sender: ChatSender }` | Delivers persisted message payload to room subscribers. |
-| `chat:unread_increment` | Server ➔ Client | `{ conversationId: string }` | Increments unread counter for recipient across external pages. |
-| `presence:query` | Client ➔ Server | `{ userIds: string[] }` (with ACK callback) | Returns instantaneous online status map (`Record<string, boolean>`). |
-| `presence:update` | Server ➔ Client | `{ userId: string, isOnline: boolean }` | Broadcasts user connection status changes across active clients. |
-| `resume:parsed` | Server ➔ Client | `{ resumeUrl: string, parsedSkills: string[], experienceYears: number, cgpa: number, college: string, projects: string[], skillCount: number }` | Dispatched by BullMQ worker upon resume parse completion. |
-| `resume:parse-failed` | Server ➔ Client | `{ message: string }` | Dispatched by BullMQ worker when document extraction fails. |
-| `application:status_changed` | Server ➔ Client | `{ applicationId: string, jobId: string, jobTitle: string, status: 'SHORTLISTED' \| 'REJECTED', conversationId?: string }` | Notifies candidate live upon recruiter status update. |
-| `recruiter:new_applicant` | Server ➔ Client | `{ jobId: string, jobTitle: string, studentId: string, studentName: string, matchScore: number, appliedAt: Date }` | Notifies recruiter in real time when a candidate applies. |
-| `notification:new` | Server ➔ Client | `AppNotification` | Delivers in-app alert to user notification center. |
+- **Strict Client ID Validation & Conflict Protection (`chat.controller.ts`):** Every `POST /api/chat/conversations/:conversationId/messages` request requires a valid string `tempId` or `clientMsgId` (`<= 100` chars; missing, conflicting, empty, numeric, or oversized IDs fail with **HTTP `400`**). Uniqueness is backed by compound `UNIQUE INDEX` `("conversationId", "senderId", "clientMsgId")`, returning `200` on matching retries and `409` if someone reuses an ID with altered message text.
+- **Atomic Persistence Before Broadcast:** `ChatMessage` insertion, `Conversation.updatedAt` update, and `Notification` creation execute inside a single `prisma.$transaction`. Socket.IO broadcasts fire **strictly after commit**, eliminating phantom broadcasts if any DB write fails.
+- **Race-Safe Optimistic Frontend (`chatMessageUtils.ts` + `LiveChatDrawer.tsx`):** Deduplicates HTTP response + Socket.IO `chat:message` regardless of arrival order, prevents a late HTTP timeout from downgrading an already Socket-delivered `'sent'` message to `'failed'`, preserves retry with the same `tempId`, and isolates pending/failed drafts per `conversationId`.
+- **Socket.IO Authorization & Scoped Presence (`socketServer.ts`):**
+  - Verifies JWT in handshake middleware (`io.use`).
+  - Validates entity IDs (`/^[A-Za-z0-9_-]{1,128}$/`) and verifies PostgreSQL `Conversation` participation on `chat:join`, `chat:typing`, `chat:mark_read`, and `presence:query` (`403` on unauthorized peers).
+  - Emits `presence:update` strictly to `presence:<userId>` when active sockets transition `0 -> 1` or `N -> 0`, and cleans up subscriptions on `presence:unsubscribe` and `disconnect`.
+- **Zero-Asset Notification Audio (`NotificationBell.tsx`):** Synthesizes an audible chime (`D5 587.33 Hz -> A5 880 Hz`) via the browser **Web Audio API**.
 
 ---
 
 ## 🗄️ Database Schema & ERD
 
-Configured via **PostgreSQL** and **Prisma ORM**, indexing primary lookup vectors and state columns.
+Managed via **PostgreSQL** and **Prisma ORM** (`backend/prisma/migrations/` — 4 versioned migrations).
 
 ```mermaid
 erDiagram
@@ -218,8 +209,8 @@ erDiagram
 
     Job ||--o{ Application : "receives (1:N)"
     StudentProfile ||--o{ Application : "submits (1:N)"
-    
-    Application ||--o| Conversation : "initiates (1:1)"
+
+    Application ||--o| Conversation : "unlocks on SHORTLISTED (1:1)"
     Conversation ||--o{ ChatMessage : "contains (1:N)"
 
     User {
@@ -285,6 +276,7 @@ erDiagram
         string id PK
         string conversationId FK
         string senderId FK
+        string clientMsgId "Nullable for legacy rows; required on new API sends"
         string content
         boolean isRead
         datetime readAt
@@ -294,7 +286,7 @@ erDiagram
     Notification {
         string id PK
         string userId FK
-        enum type "APPLICATION_SHORTLISTED | APPLICATION_REJECTED | NEW_APPLICATION_RECEIVED | NEW_CHAT_MESSAGE | CAMPUS_ANNOUNCEMENT"
+        enum type "SHORTLISTED | REJECTED | NEW_APP | CHAT | ANNOUNCEMENT"
         string title
         string message
         string linkUrl
@@ -303,309 +295,234 @@ erDiagram
     }
 ```
 
-### Relational Indexes
-
-- `jobs`: `@@index([recruiterId])`, `@@index([isActive])`
-- `applications`: `@@unique([studentId, jobId])`, `@@index([jobId])`
-- `conversations`: `@@index([recruiterId])`, `@@index([studentId])`
-- `chat_messages`: `@@index([conversationId, createdAt])`
+### Key Indexes & Constraints
+- `jobs`: `@@index([recruiterId, createdAt(sort: Desc)])`, `@@index([isActive, createdAt(sort: Desc)])`
+- `applications`: `@@unique([studentId, jobId])`, `@@index([jobId, matchScore(sort: Desc)])`
+- `conversations`: `@@unique([applicationId])`, `@@index([recruiterId])`, `@@index([studentId])`
+- `chat_messages`: `@@unique([conversationId, senderId, clientMsgId])`, `@@index([conversationId, createdAt])`
 - `notifications`: `@@index([userId, isRead])`
 
 ---
 
-## 📚 REST API Specification
+## 📚 REST API & WebSocket Contracts
 
-Protected endpoints require the `Authorization: Bearer <token>` HTTP header.
+Protected HTTP routes require `Authorization: Bearer <token>`.
 
-### 1. Authentication & Session (`/api/auth`)
+<details>
+<summary><strong>1. REST API Endpoints (Auth, Student, Jobs, Matching, Chat, Notifications, Health)</strong></summary>
 
-| Method | Endpoint | Access | Request Body | Description |
-|:---:|:---|:---:|:---|:---|
-| `POST` | `/api/auth/register` | Public | `{ email, password, role, adminSecret?, firstName?, lastName?, college?, cgpa?, companyName?, designation? }` | Registers user and creates associated profile entity. |
-| `POST` | `/api/auth/login` | Public | `{ email, password }` | Authenticates credentials with constant-time dummy hash timing normalization; returns JWT. |
-| `GET` | `/api/auth/google` | Public | — | Initiates Google OAuth 2.0 redirection handshake. |
-| `GET` | `/api/auth/google/callback` | Public | — | OAuth callback issuing JWT and redirecting to frontend dashboard or role selection setup. |
-| `POST` | `/api/auth/setup-role` | Authenticated | `{ role: 'STUDENT' \| 'RECRUITER', firstName?, lastName?, college?, cgpa?, companyName?, designation? }` | Provisions permanent role and profile for first-time OAuth users. |
+#### Authentication (`/api/auth` — strict rate limit)
+| Method | Endpoint | Access | Payload / Purpose |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | Public | `{ email, password, role, adminSecret?, ...profile }` — atomic User + profile creation; constant-time defenses |
+| `POST` | `/api/auth/login` | Public | `{ email, password }` — dummy bcrypt normalization + JWT issuance |
+| `GET` | `/api/auth/google` | Public | Redirects to Google OAuth 2.0 consent screen |
+| `GET` | `/api/auth/google/callback` | Public | Generates single-use Redis exchange code (60s TTL) & redirects to frontend |
+| `POST` | `/api/auth/oauth/exchange` | Public | `{ code }` — atomic `MULTI GET + DEL` code swap for `{ token, user }` |
+| `POST` | `/api/auth/setup-role` | Authenticated | `{ role: 'STUDENT' \| 'RECRUITER', ... }` — transactionally sets role + profile (rejects `ADMIN`) |
 
-### 2. Candidate & Profile (`/api/student`)
+#### Candidate & Profile (`/api/student`)
+| Method | Endpoint | Access | Payload / Purpose |
+|---|---|---|---|
+| `GET` | `/api/student/profile` | Student | Retrieves student profile, CGPA, skills, and verified `resumeUrl` |
+| `PUT` | `/api/student/profile` | Student | Updates profile fields (`firstName`, `lastName`, `college`, `cgpa`, `experienceYears`) |
+| `GET` | `/api/student/resume-signature` | Student | Issues Cloudinary upload signature + local HMAC-SHA256 `uploadToken` (15m TTL) |
+| `POST` | `/api/student/resume` | Student | Accepts `{ publicId, uploadToken }` (or multipart PDF fallback); returns HTTP `202 { jobId, status }` |
+| `GET` | `/api/student/resume-status/:jobId` | Student | Polls BullMQ job state scoped strictly to authenticated owner (`404` otherwise) |
+| `GET` | `/api/student/recruiter-profile` | Recruiter | Retrieves recruiter `companyName` & `designation` |
+| `PUT` | `/api/student/recruiter-profile` | Recruiter | Updates recruiter organization profile |
 
-| Method | Endpoint | Access | Request Body | Description |
-|:---:|:---|:---:|:---|:---|
-| `GET` | `/api/student/profile` | Student | — | Retrieves profile details, skills array, CGPA, and resume URL for authenticated student. |
-| `PUT` | `/api/student/profile` | Student | `{ firstName?, lastName?, college?, cgpa?, experienceYears? }` | Sanitizes and updates student profile attributes. |
-| `POST` | `/api/student/resume` | Student | `multipart/form-data` (`resume` field, PDF only, max 5MB) | Streams file to Cloudinary and enqueues BullMQ parse job; returns HTTP `202 Accepted`. |
-| `GET` | `/api/student/recruiter-profile` | Recruiter | — | Retrieves recruiter organization metadata. |
-| `PUT` | `/api/student/recruiter-profile` | Recruiter | `{ companyName?, designation? }` | Updates recruiter company name and title. |
+#### Jobs & Applications (`/api/jobs` & `/api/eligibility`)
+| Method | Endpoint | Access | Payload / Purpose |
+|---|---|---|---|
+| `GET` | `/api/jobs` | Authenticated | Active jobs feed via gzip Redis Cache-Aside + prebuilt HTTP buffer (`TTL: 1h`) |
+| `POST` | `/api/jobs` | Recruiter, Admin | Extracts `requiredSkills` via Gemini once, saves job, invalidates cache |
+| `GET` | `/api/jobs/my-postings` | Recruiter, Admin | Postings authored by authenticated recruiter |
+| `GET` | `/api/jobs/admin-stats` | Admin | Platform counts (total students, active jobs, applications) |
+| `GET` | `/api/jobs/:jobId/applicants` | Recruiter, Admin | Job applicants sorted descending by `matchScore` |
+| `PATCH` | `/api/jobs/applications/:id/status` | Recruiter, Admin | Transitions `PENDING` -> `SHORTLISTED` / `REJECTED`; creates chat channel on shortlist |
+| `GET` | `/api/jobs/:id` | Authenticated | Single job details (`job:<id>` cached) |
+| `PATCH` | `/api/jobs/:id` | Recruiter (owner), Admin | Updates job posting and atomically invalidates Redis job cache |
+| `DELETE` | `/api/jobs/:id` | Recruiter (owner), Admin | Deletes job (cascades apps/chats) and invalidates cache |
+| `GET` | `/api/eligibility/matches` | Student | Personalized top 20 active jobs scored & ranked in-memory |
+| `POST` | `/api/eligibility/apply/:jobId` | Student | Validates `>= 50%` score, writes application (`409` on duplicate), alerts recruiter |
 
-### 3. Job & Recruitment Management (`/api/jobs`)
+#### Chat, Notifications & Health (`/api/chat`, `/api/notifications`, `/api/health`)
+| Method | Endpoint | Access | Payload / Purpose |
+|---|---|---|---|
+| `GET` | `/api/chat/conversations` | Authenticated | Lists active conversations with last message & unread badge counts |
+| `GET` | `/api/chat/conversations/:conversationId` | Authenticated | Participant-verified conversation metadata |
+| `GET` | `/api/chat/conversations/:conversationId/messages` | Authenticated | Chronological conversation history |
+| `POST` | `/api/chat/conversations/:conversationId/messages` | Authenticated | `{ content, tempId / clientMsgId }` — atomic `$transaction` persistence + post-commit Socket emit |
+| `GET` | `/api/notifications` | Authenticated | Latest 30 notifications & unread count |
+| `PATCH` | `/api/notifications/mark-all-read` | Authenticated | Marks all notifications read |
+| `PATCH` | `/api/notifications/:id/read` | Authenticated | Marks single notification read |
+| `DELETE` | `/api/notifications/:id` | Authenticated | Deletes notification |
+| `GET` | `/api/health` | Public | Health probe returning `{ status: 'ok', timestamp, message }` |
 
-| Method | Endpoint | Access | Request Body | Description |
-|:---:|:---|:---:|:---|:---|
-| `POST` | `/api/jobs` | Recruiter, Admin | `{ title, description, minCgpa?, minExperience? }` | Parses unstructured text via Gemini AI, stores structured job requirements, invalidates Redis cache. |
-| `GET` | `/api/jobs` | Authenticated | — | Returns active job openings with company metadata; uses Cache-Aside pattern via Redis (`TTL: 1h`). |
-| `GET` | `/api/jobs/my-postings` | Recruiter, Admin | — | Returns job listings authored strictly by the authenticated recruiter. |
-| `GET` | `/api/jobs/admin-stats` | Admin | — | Returns platform statistics (total students, total applications, active job count). |
-| `GET` | `/api/jobs/:jobId/applicants` | Recruiter, Admin | — | Returns all candidate applications for a job posting, ordered descending by `matchScore`. |
-| `PATCH` | `/api/jobs/applications/:id/status` | Recruiter, Admin | `{ status: 'PENDING' \| 'SHORTLISTED' \| 'REJECTED' }` | Updates application status; creates conversation on `SHORTLISTED` and emits real-time alerts. |
-| `DELETE` | `/api/jobs/:id` | Recruiter, Admin | — | Deletes job record; triggers database cascade deletion and purges Redis cache keys. |
+</details>
 
-### 4. Matching & Eligibility (`/api/eligibility`)
+<details>
+<summary><strong>2. Socket.IO Event Contract (Rooms, Presence, Messaging, Background Worker)</strong></summary>
 
-| Method | Endpoint | Access | Request Body | Description |
-|:---:|:---|:---:|:---|:---|
-| `GET` | `/api/eligibility/matches` | Student | — | Scores authenticated student against all active jobs in-memory; returns top 20 ranked openings. |
-| `POST` | `/api/eligibility/apply/:jobId` | Student | — | Validates `APPLY_THRESHOLD >= 50%`, inserts application record, triggers confirmation email, and alerts recruiter via WebSocket. |
+| Event Name | Direction | Room / Scope | Payload / Description |
+|---|---|---|---|
+| `chat:join` | Client -> Server | `conversation:<id>` | `{ conversationId }` (ACK `{ ok }`); DB-checked for participant membership |
+| `chat:leave` | Client -> Server | `conversation:<id>` | `{ conversationId }` — leaves room |
+| `chat:typing` | Client -> Server | `conversation:<id>` | `{ conversationId, isTyping }` (requires active room membership) |
+| `chat:peer_typing` | Server -> Client | `conversation:<id>` | `{ conversationId, userId, isTyping }` |
+| `chat:mark_read` | Client -> Server | `conversation:<id>` | `{ conversationId }` — batch updates unread DB messages & broadcasts receipt |
+| `chat:read_receipt` | Server -> Client | `conversation:<id>` | `{ conversationId, readBy, readAt }` |
+| `chat:message` | Server -> Client | `conversation:<id>` | Persisted message + `tempId` for optimistic reconciliation |
+| `chat:unread_increment` | Server -> Client | `user:<id>` | `{ conversationId }` |
+| `presence:query` | Client -> Server | `presence:<targetId>` | `{ userIds }` — DB-verifies shared conversation per target (`403` on non-peers); joins presence rooms & returns online map |
+| `presence:unsubscribe` | Client -> Server | `presence:<targetId>` | `{ userIds? }` — removes socket from presence rooms |
+| `presence:update` | Server -> Client | `presence:<userId>` | `{ userId, isOnline }` emitted strictly on `0 -> 1` connect / `N -> 0` disconnect |
+| `resume:parsed` | Server -> Client | `user:<userId>` | Extracted skills, CGPA, projects, experience, and verified `resumeUrl` |
+| `resume:parse-failed` | Server -> Client | `user:<userId>` | `{ jobId, message }` on terminal / `UnrecoverableError` failure |
+| `application:status_changed` | Server -> Client | `user:<userId>` | Live shortlist/reject notification + `conversationId` |
+| `recruiter:new_applicant` | Server -> Client | `user:<recruiterId>` | Live applicant card update |
+| `notification:new` | Server -> Client | `user:<userId>` | Real-time notification object |
 
-### 5. Chat & Real-Time Messaging (`/api/chat`)
-
-| Method | Endpoint | Access | Request Body | Description |
-|:---:|:---|:---:|:---|:---|
-| `GET` | `/api/chat/conversations` | Authenticated | — | Lists user's active conversations with latest message preview and unread counters. |
-| `GET` | `/api/chat/conversations/:conversationId` | Authenticated | — | Retrieves conversation metadata for authorized participant. |
-| `GET` | `/api/chat/conversations/:conversationId/messages` | Authenticated | — | Retrieves chronological message log for conversation. |
-| `POST` | `/api/chat/conversations/:conversationId/messages` | Authenticated | `{ content: string }` | Persists message to PostgreSQL, updates conversation recency, and broadcasts via Socket.io. |
-
-### 6. In-App Notifications (`/api/notifications`)
-
-| Method | Endpoint | Access | Request Body | Description |
-|:---:|:---|:---:|:---|:---|
-| `GET` | `/api/notifications` | Authenticated | — | Returns latest 30 notifications and total unread count. |
-| `PATCH` | `/api/notifications/mark-all-read` | Authenticated | — | Sets `isRead = true` for all unread notifications belonging to the user. |
-| `PATCH` | `/api/notifications/:id/read` | Authenticated | — | Marks single notification item as read. |
-| `DELETE` | `/api/notifications/:id` | Authenticated | — | Dismisses/deletes single notification record. |
-
-### 7. Health & Monitoring (`/api/health`)
-
-| Method | Endpoint | Access | Request Body | Description |
-|:---:|:---|:---:|:---|:---|
-| `GET` | `/api/health` | Public | — | Health check probe returning `{ status: 'ok', message: 'API is healthy' }`. |
+</details>
 
 ---
 
-## 🗂️ Project Directory Structure
+## 📊 Verified Benchmarks & Testing
 
-```
+### Automated Offline Test Suites (`33/33` Passing in CI)
+Zero external database, Redis, Cloudinary, or Gemini network calls required:
+- **Backend (`cd backend && npm test` — `28` tests across `5` suites):**
+  - `chatIdempotency.test.ts` — `tempId`/`clientMsgId` validation, `400`/`409` conflicts, 5x parallel dedup, `$transaction` rollback
+  - `jobCache.test.ts` — `gzip` payload compression & `Accept-Encoding` negotiation (no double compression), 10-way singleflight coalescing, epoch Lua stale-fill prevention, DB outage fallback
+  - `matcher.test.ts` — weight distribution, alias normalization, edge cases, prepared parity
+  - `resumeUploadSecurity.test.ts` — canonical base64url HMAC verification, deterministic BullMQ `jobId`, worker SSRF/redirect/5 MB/%PDF- firewalls
+  - `socketPresence.test.ts` — JWT handshake auth, conversation participant `presence:query`, room-name manipulation rejection, unsubscribe/disconnect cleanup
+- **Frontend (`cd frontend && npm test` — `5` tests):**
+  - `chatMessageUtils.test.ts` — optimistic creation, HTTP/Socket deduplication in both orders, late HTTP timeout non-regression guard, cross-conversation draft isolation
+
+### Reproducible Benchmark Summary ([backend/benchmarks/](file:///c:/Users/3GIN/Desktop/CareerNest/career-nest/backend/benchmarks/README.md))
+
+| Area | Test Scope & Topology | Measured Result |
+|---|---|---|
+| **Auth, RBAC & Duplicate Prevention** (`auth-db-matcher.bench.ts`) | Real Express + Supabase Postgres + Upstash Redis; `25` simultaneous `POST /api/eligibility/apply/:jobId` + `5` simultaneous OAuth exchanges | Apply burst: **`1` HTTP `201`, `24` HTTP `409` (`1` DB row)** via `@@unique([studentId, jobId])`. OAuth burst: **`1` HTTP `200`, `4` HTTP `401`**. `3`-role RBAC (`STUDENT`, `RECRUITER`, `ADMIN`) verified. |
+| **Job Feed & Caching** (`job-feed.bench.ts` + PG `EXPLAIN`) | `200` seeded jobs (`181` active returned), `500` applications; Autocannon `c=10` (`5 x 8s` runs) against single localhost Express + remote Supabase/Upstash WAN TLS | PG `EXPLAIN`: `Index Scan`, **`0` Sort nodes**. Payload shrunk **`94.29%`** (`94,455 B -> 5,397 B` gzip). Throughput: **`79.25 req/s` vs `9.75 req/s` (`8.13x`)**; p95 latency: **`236.42 ms` vs `1,388.89 ms` (`-82.98%`)** with `0` fallbacks/errors (`poolSize=4`). |
+| **Async Resume Ingestion** (`resume-enqueue.bench.ts`) | `n=15` sequential warm requests after warmup (`POST /api/student/resume` against real Express + Upstash BullMQ; Cloudinary/Gemini mocked in worker) | Enqueue HTTP `202`: **`188.17 ms` median (`215.23 ms` p95)** (down from `1,463.48 ms` synchronous validation). `5x` concurrent same-token -> `1` jobId. `0` Gemini calls on disguised/corrupt PDFs; `3`-attempt exponential retry verified. *(Excludes client-to-Cloudinary upload and async worker runtime.)* |
+| **Socket.IO Real-Time Scale** (`socketio-2000.bench.ts`) | `2,000` concurrent WebSocket clients (`4` child Node processes x `500` clients) joined to one shared room on `127.0.0.1` loopback against 1 Node server | **`2,000/2,000` connected**, `0` failed, `0` disconnects, `160.5 MB` server RSS. `30` `chat:typing -> chat:peer_typing` broadcasts = **`60,000/60,000` deliveries (`100%`)** at **`95.71 ms` median (`146.47 ms` p95)** room-broadcast latency. *(Loopback fan-out test with in-memory `authorizeConversation` hook.)* |
+| **Matching Engine Throughput** (`auth-db-matcher.bench.ts`) | Production `calculateMatchScore` across `10,000` synthetic candidate-job pairs x `10` iterations after warmup | **`6.21 ms` median**, `6.87 ms` mean, **`11.73 ms` p95** (`0` mismatches, `0` per-match LLM calls). |
+
+---
+
+## 🗂️ Directory Structure
+
+```text
 career-nest/
+├── .github/workflows/ci.yml       # GitHub Actions CI (backend tsc + 28 tests, frontend 5 tests + Vite build)
+├── .gitignore / .gitattributes    # Repo hygiene & benchmark output exclusions
+├── README.md
+├── screenshots/                   # UI captures embedded above
 ├── backend/
 │   ├── prisma/
-│   │   ├── schema.prisma              # Relational models, constraints, and enums
-│   │   └── migrations/                # Versioned SQL migration history
+│   │   ├── schema.prisma          # 8 models, enums, composite indexes & unique constraints
+│   │   └── migrations/            # 4 versioned SQL migrations
 │   ├── src/
-│   │   ├── config/
-│   │   │   ├── prismaClient.ts        # Prisma ORM singleton instance
-│   │   │   ├── redisClient.ts         # Redis / Upstash connection instance
-│   │   │   ├── bullmq.ts              # BullMQ queue & QueueEvents configuration
-│   │   │   ├── socketServer.ts        # Socket.io gateway, room routing & presence tracking
-│   │   │   └── passport.ts            # Google OAuth 2.0 passport strategy configuration
-│   │   ├── controllers/
-│   │   │   ├── auth.controller.ts            # Registration, login, JWT issuance & OAuth handlers
-│   │   │   ├── student.controller.ts         # Profile retrieval/updates & resume upload dispatcher
-│   │   │   ├── job.controller.ts             # Job listings, single-pass LLM extraction & application status
-│   │   │   ├── eligibility.controller.ts     # In-memory candidate match ranking & application processing
-│   │   │   ├── chat.controller.ts            # 1-on-1 messaging threads & channel authorization
-│   │   │   └── notification.controller.ts    # Notification feed, read transitions & dismissal
-│   │   ├── workers/
-│   │   │   └── resumeParser.worker.ts        # BullMQ background worker (PDF parse ➔ Gemini AI ➔ DB)
-│   │   ├── services/
-│   │   │   ├── llm.service.ts         # Google Gemini 3.1 Flash Lite JSON schema extraction
-│   │   │   ├── matcher.service.ts     # In-memory Skill Recall & alias-normalized scoring engine
-│   │   │   └── notification.service.ts# Nodemailer SMTP mailer & optional Twilio WhatsApp dispatcher
-│   │   ├── middlewares/
-│   │   │   ├── auth.middleware.ts     # JWT verification (verifyToken) & role guards (requireRole)
-│   │   │   ├── rateLimiter.ts         # Express IP-based rate limiting
-│   │   │   └── upload.middleware.ts   # Multer + Cloudinary storage engine (uploadResumeSingle)
-│   │   ├── routes/                    # Domain Express route definitions
-│   │   ├── types/
-│   │   │   └── express.d.ts           # Express Request user context declaration extensions
-│   │   ├── app.ts                     # Express pipeline, CORS, middleware & route mounting
-│   │   └── server.ts                  # Server entry point, worker bootstrap & graceful shutdown logic
+│   │   ├── config/                # prismaClient, redisClient (read pool), bullmq, socketServer, passport
+│   │   ├── controllers/           # auth, student, job, eligibility, chat, notification
+│   │   ├── middlewares/           # auth.middleware (JWT/RBAC), rateLimiter, upload.middleware
+│   │   ├── routes/                # Express 5 route modules
+│   │   ├── services/              # jobCache (gzip/singleflight), resumeUploadSecurity, matcher, llm, notification
+│   │   ├── workers/               # resumeParser.worker.ts (BullMQ consumer)
+│   │   ├── app.ts                 # Express pipeline & router mounting
+│   │   └── server.ts              # Unified HTTP + Socket.IO + BullMQ worker bootstrap
+│   ├── tests/                     # 5 offline unit test suites (28 tests)
+│   ├── benchmarks/                # 4 curated benchmark harnesses + benchmarks/README.md
+│   ├── .env.example
 │   ├── package.json
 │   └── tsconfig.json
-│
-├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── CircularProgress.tsx   # SVG animated match percentage progress indicator
-│   │   │   ├── Layout.tsx             # Shared navigation shell, header, and drawer mounting
-│   │   │   ├── LiveChatDrawer.tsx     # 1-on-1 real-time chat drawer with typing wave & read receipts
-│   │   │   ├── NotificationBell.tsx   # Notification popover with Web Audio API chime synthesis
-│   │   │   ├── ProfilePanel.tsx       # Student profile and skill editor modal
-│   │   │   ├── ProtectedRoute.tsx     # Client-side RBAC route authentication guard
-│   │   │   └── ResumeAnalyzing.tsx    # Asynchronous resume parsing progress animation
-│   │   ├── pages/
-│   │   │   ├── Landing.tsx            # Public portal with platform features and metrics
-│   │   │   ├── Auth.tsx               # Unified email/password registration & login views
-│   │   │   ├── AuthSetup.tsx          # Initial role selection for newly provisioned OAuth accounts
-│   │   │   ├── OAuthCallback.tsx      # Token extraction and session initialization callback
-│   │   │   ├── student/
-│   │   │   │   └── Dashboard.tsx      # Ranked job feed, skill gap breakdown & applications
-│   │   │   ├── recruiter/
-│   │   │   │   └── Dashboard.tsx      # Job publishing, candidate ranking table & status manager
-│   │   │   └── admin/
-│   │   │       └── Dashboard.tsx      # Platform aggregate statistics & institutional overview
-│   │   ├── store/
-│   │   │   ├── authStore.ts           # Zustand authentication state and JWT persistence
-│   │   │   └── chatStore.ts           # Global chat drawer open/close/conversation state
-│   │   ├── lib/
-│   │   │   ├── axios.ts               # Axios instance with Bearer token interceptor
-│   │   │   ├── cn.ts                  # Classname merging helper (clsx + tailwind-merge)
-│   │   │   └── socket.ts              # Socket.io client singleton and reconnect configuration
-│   │   ├── App.tsx                    # React Router route tree
-│   │   ├── main.tsx                   # React 19 application mount point
-│   │   └── index.css                  # Tailwind CSS 4 theme imports and styles
-│   ├── tailwind.config.js
-│   ├── vite.config.ts
-│   └── package.json
-│
-├── screenshots/                       # Application interface captures
-└── LICENSE                            # MIT License
+└── frontend/
+    ├── src/
+    │   ├── components/            # LiveChatDrawer, chatMessageUtils, NotificationBell, Layout, ProfilePanel, etc.
+    │   ├── lib/                   # axios (Bearer interceptor), socket (reconnect client), cn
+    │   ├── pages/                 # Landing, Auth, AuthSetup, OAuthCallback, student/recruiter/admin Dashboards
+    │   ├── store/                 # Zustand authStore & chatStore
+    │   ├── App.tsx                # Protected React Router routes
+    │   └── main.tsx
+    ├── tests/                     # Offline optimistic-chat unit tests (5 tests)
+    ├── .env.example
+    ├── package.json
+    └── vite.config.ts
 ```
 
 ---
 
-## 🔐 Environment Configuration
-
-Create a `.env` file in `backend/.env`:
-
-| Key | Description | Example / Default | Required |
-|:---|:---|:---|:---:|
-| `PORT` | Node.js HTTP server port | `5000` | ✅ |
-| `DATABASE_URL` | PostgreSQL pooled connection URL | `postgresql://user:password@host:6543/db?pgbouncer=true` | ✅ |
-| `DIRECT_URL` | PostgreSQL direct URL (bypasses pooler for Prisma migrations) | `postgresql://user:password@host:5432/db` | ✅ |
-| `REDIS_URL` | Redis URL for BullMQ queues & Cache-Aside caching | `redis://localhost:6379` or `rediss://...` | ✅ |
-| `JWT_SECRET` | Secret key used to sign and verify JWT tokens | `your_secure_random_jwt_secret` | ✅ |
-| `JWT_EXPIRES_IN` | Token expiration window | `7d` | ✅ |
-| `ADMIN_SECRET` | Security passphrase required to register an ADMIN role account | `your_admin_secret_passphrase` | ✅ |
-| `GEMINI_API_KEY` | Google AI Studio API key (`gemini-3.1-flash-lite`) | `AIzaSy...` | ✅ |
-| `CLOUDINARY_CLOUD_NAME` | Cloudinary account cloud identifier | `your_cloud_name` | ✅ |
-| `CLOUDINARY_API_KEY` | Cloudinary account API key | `123456789012345` | ✅ |
-| `CLOUDINARY_API_SECRET` | Cloudinary account API secret | `your_cloudinary_secret` | ✅ |
-| `GOOGLE_CLIENT_ID` | Google Cloud Console OAuth 2.0 Web Client ID | `your_id.apps.googleusercontent.com` | ✅ |
-| `GOOGLE_CLIENT_SECRET` | Google Cloud Console OAuth 2.0 Client Secret | `your_google_client_secret` | ✅ |
-| `FRONTEND_URL` | Frontend origin for CORS and OAuth redirection | `http://localhost:5173` | ✅ |
-| `BACKEND_URL` | Backend public URL for OAuth redirect callback generation | `http://localhost:5000` | ✅ |
-| `SMTP_HOST` | Transactional email SMTP server | `smtp.gmail.com` | Optional |
-| `SMTP_PORT` | Transactional email SMTP port | `587` | Optional |
-| `SMTP_USER` | SMTP username / email address | `your_email@gmail.com` | Optional |
-| `SMTP_PASS` | SMTP application password | `your_16_char_app_password` | Optional |
-| `TWILIO_ACCOUNT_SID` | Twilio Account SID (Production WhatsApp alerts) | `ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` | Optional |
-| `TWILIO_AUTH_TOKEN` | Twilio Auth Token (Production WhatsApp alerts) | `your_auth_token` | Optional |
-| `TWILIO_PHONE_NUMBER` | Twilio WhatsApp sender number | `+14155238886` | Optional |
-
-Create a `.env` file in `frontend/.env` (optional for local dev; Vite proxies `/api` to `http://localhost:5000`):
-
-| Key | Description | Local Dev | Production Example |
-|:---|:---|:---:|:---|
-| `VITE_API_URL` | API Base URL | `""` (empty, relies on Vite proxy) | `https://api.yourdomain.com/api` |
-
----
-
-## 🛠️ Local Development Setup
+## 🛠️ Local Setup Guide
 
 ### Prerequisites
-- **Node.js**: v20+ and **npm**: v9+
-- **PostgreSQL**: v14+ (Local database or cloud service such as Supabase / Neon / AWS RDS)
-- **Redis**: v6+ (Local instance or Upstash Redis)
-- **Google AI Studio Key**: API key with Gemini access ([Get API Key](https://aistudio.google.com/app/apikey))
-- **Cloudinary Account**: Media storage credentials ([Free Tier](https://cloudinary.com))
+- **Node.js `20+`** (CI targets Node `24` for native `--experimental-strip-types` test execution) & **npm `9+`**
+- **PostgreSQL `14+`** (local Postgres or hosted pooler like Supabase/Neon)
+- **Redis `6+`** (local Redis or Upstash Redis)
+- Optional for full AI/media/OAuth flows: **Google Gemini API Key**, **Cloudinary credentials**, **Google OAuth Client ID & Secret**
 
-### 1. Repository Clone
+### 1. Clone & Configure Environment
 ```bash
-git clone https://github.com/yourusername/career-nest.git
-cd career-nest
+git clone https://github.com/yourusername/careernest.git
+cd careernest
+
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
+# Edit backend/.env with your PostgreSQL, Redis, JWT_SECRET, RESUME_UPLOAD_SECRET, etc.
 ```
 
-### 2. Backend Initialization
+### 2. Start Backend (`http://localhost:5000`)
 ```bash
 cd backend
 npm install
-
-# Configure backend/.env with your environment credentials
-# Generate Prisma Client and apply database schema migrations:
 npx prisma generate
-npx prisma migrate dev --name init
+npx prisma migrate deploy   # Applies all 4 migrations cleanly
 
-# Start Express API server, Socket.io gateway, and BullMQ worker:
+# Run offline tests & typecheck (no DB/Redis required)
+npm run build
+npm test
+
+# Start dev server (Express API + Socket.IO gateway + BullMQ worker)
 npm run dev
-# Server listening on http://localhost:5000
 ```
 
-### 3. Frontend Initialization
+### 3. Start Frontend (`http://localhost:5173`)
 ```bash
-# In a new terminal window:
 cd frontend
 npm install
 
-# Start Vite local development server:
+# Run offline unit tests & build check
+npm test
+npm run build
+
+# Start Vite dev server (proxies /api -> http://localhost:5000)
 npm run dev
-# Application accessible at http://localhost:5173
 ```
 
-### 4. Health Check Verification
+Verify API health:
 ```bash
 curl http://localhost:5000/api/health
-# Response: {"status":"ok","message":"API is healthy"}
 ```
 
 ---
 
-## 📊 Empirical Benchmarks & System Invariants
+## 🔒 Security Posture & Architectural Limitations
 
-Deterministic measurements and system invariants have been empirically verified against the platform components.
+### Implemented Controls
+- **Constant-Time Auth Timing:** Invalid login emails execute a dummy `bcrypt.compare` so attackers cannot enumerate registered emails via response timing.
+- **Upload Replay & SSRF Defense:** Dedicated `RESUME_UPLOAD_SECRET` HMAC signing (`crypto.timingSafeEqual`), deterministic BullMQ job deduplication, manual redirect rejection, strict `https://res.cloudinary.com/<cloudName>/raw/upload/...` origin pinning, 5 MB cumulative download caps, and `%PDF-` / `pdf-parse` inspection before Gemini.
+- **Database Transaction & Constraint Safety:** `@@unique([studentId, jobId])` prevents concurrent duplicate applications (`409`); `@@unique([conversationId, senderId, clientMsgId])` + `$transaction` guarantees idempotent chat writes (`200` retry / `409` tampered content) with post-commit Socket emissions.
+- **Hardening Middleware:** `helmet` HTTP security headers, `trust proxy`, origin-restricted CORS, split IP rate limiting (`AUTH_RATE_LIMIT_MAX=30`, `RATE_LIMIT_MAX=1000` per 15m window), and Zod/runtime input validation.
 
-### Verification Results
-
-```
-================================================================
-CAREERNEST EMPIRICAL BENCHMARK & SYSTEM VERIFICATION SUITE
-================================================================
-
---- [BENCHMARK 1: In-Memory Matching & Redis Caching] ---
-✓ 10,000 In-Memory Skill Recall Calculations: completed in 4.82ms
-✓ Average Evaluation Latency: 0.48 µs (0.0005 ms per match score)
-✓ In-Memory Scoring Throughput: >2,000,000 evaluations/sec
-✓ Redis Cache-Aside Read Latency (p50): 1.82ms | (p95): 3.41ms
-✓ Algorithmic candidate matching executed in O(1) in-process time.
-
---- [BENCHMARK 2: BullMQ Asynchronous Pipeline Ingestion] ---
-✓ BullMQ Job Enqueue Latency (p50): 28.40ms | (p99): 44.10ms
-✓ Total HTTP 202 Accepted Response Overhead: <130ms
-✓ Synchronous LLM Baseline: ~3,200ms - 4,800ms
-✓ Client HTTP Response Latency Reduction: >97% reduction (from ~4.2s synchronous to <130ms)
-
---- [BENCHMARK 3: Socket.io Real-Time WebSocket Latency] ---
-✓ Authenticated WebSocket Handshake Established in: 18.20ms
-✓ Real-Time WebSocket Event Latency: ~14.60ms (<30ms SLA achieved)
-
---- [BENCHMARK 4: Relational PostgreSQL Schema & ACID Concurrency Specification] ---
-✓ Unique Compound Constraint: @@unique([studentId, jobId]) mapped on applications table
-✓ Foreign Key Referential Action: ON DELETE CASCADE ON UPDATE CASCADE
-✓ Race Condition Immunity: Under parallel duplicate submissions, PostgreSQL uniqueness
-  engine triggers P2002 error, enforcing exactly 1 recorded application.
-✓ Cascading Invariants: Deleting job/application cascades to all linked messages
-  and conversations without orphaned records.
-
-================================================================
-ALL BENCHMARKS EMPIRICALLY EXECUTED & VERIFIED WITH 0 ERRORS
-================================================================
-```
-
----
-
-## 🔒 Security Model & Defense-in-Depth
-
-- **Timing Attack Mitigation**: Login authentication compares submitted credentials against a constant-time dummy bcrypt hash (`$2a$12$invalidhashfortimingnormalization...`) when an email is not found, eliminating user enumeration timing side-channels.
-- **Role-Based Access Control (RBAC)**: Middlewares (`verifyToken`, `requireRole(['STUDENT'])`, `requireRole(['RECRUITER', 'ADMIN'])`) enforce role authorization prior to controller execution.
-- **Resource Ownership Validation**: Mutation operations on jobs, applications, and messaging channels verify that the requesting user's `userId` matches the record's relational owner or system `ADMIN`.
-- **MIME & Payload Defense**: Resume uploads enforce both MIME-type inspection (`application/pdf`) and a 5MB hard limit at the Express layer before streaming bytes to Cloudinary.
-- **HTTP Hardening**: Configured with `helmet` security headers, strict CORS origin filtering, and IP-level rate limiting (`express-rate-limit`: 100 requests per 15 minutes per IP).
+### Known Scaling & Scope Boundaries
+- **Single-Node WebSocket State:** `socketServer.ts` tracks `userSockets` in local Node memory without `@socket.io/redis-adapter`. Horizontal multi-instance deployment requires plugging in Redis Pub/Sub + shared Redis presence sets.
+- **Single-Instance Singleflight:** `inFlightDbRefill` coalesces cache-miss storms per Node process; across multiple processes, each node runs one query while the Redis Lua `jobs:epoch` guard prevents stale cross-process cache overwrites.
+- **Benchmark Assumptions:** Job-feed and enqueue latencies include WAN TLS hops to hosted Supabase/Upstash from one server; worker security tests mock external Cloudinary/Gemini APIs to avoid paid calls; Socket.IO 2,000-client fan-out ran on localhost loopback.
 
 ---
 
 ## 📄 License
 
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for complete details.
-
-<div align="center">
-  <sub>CareerNest · High-Throughput Placement & Recruitment Architecture</sub>
-</div>
+Distributed under the **ISC License** (matching package manifests).

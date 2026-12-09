@@ -1,17 +1,81 @@
+/**
+ * ============================================================================
+ * JOB & APPLICATION CONTROLLER (job.controller.ts)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Handles CRUD operations for job postings (create, list, get recruiter's jobs, delete).
+ * - Extracts structured hiring criteria using Gemini AI during job creation.
+ * - Manages the Redis Cache-Aside pattern for high-performance job listing.
+ * - Handles candidate review: recruiters inspect applicants ranked by algorithmic match score.
+ * - Manages application status transitions (PENDING -> SHORTLISTED / REJECTED):
+ *   * Automatically creates a 1-on-1 direct chat conversation upon shortlisting.
+ *   * Emits instant real-time notifications to the candidate via WebSocket.
+ * - Powers Admin Dashboard platform statistics (total students, applications, jobs).
+ * 
+ * ARCHITECTURAL PATTERNS:
+ * 1. Zero-Recurring-Token AI Strategy:
+ *    - The AI parses the job description ONCE at creation time.
+ *    - Extracted skills, minimum CGPA, and experience are saved to PostgreSQL.
+ *    - All future applicant matching runs locally in $O(1)$ memory without invoking LLMs.
+ * 2. Cache-Aside Pattern (Redis):
+ *    - Reads check Redis first (`jobs:all`). On cache miss, fetch from PostgreSQL and prime Redis.
+ *    - Writes invalidate the cached list (`DEL jobs:all`) to maintain data freshness.
+ *    - Safe fallback: If Redis is offline, requests seamlessly degrade to PostgreSQL.
+ * 
+ * CONNECTS TO:
+ * - Prisma Client (`../config/prismaClient.js`): Database queries
+ * - Redis Client (`../config/redisClient.js`): Fast in-memory caching
+ * - LLM Service (`../services/llm.service.js`): Gemini job description parsing
+ * - Socket Server (`../config/socketServer.js`): Instant candidate alerts via `emitToUser`
+ * ============================================================================
+ */
+
+import type { Prisma } from '@prisma/client';
 import type { Request, Response } from 'express';
 import prisma from '../config/prismaClient.js';
-import redisClient from '../config/redisClient.js';
+import {
+  ACTIVE_JOBS_INCLUDE,
+  JOB_CACHE_KEYS,
+  JOB_CACHE_TTL,
+  getActiveJobsHttpResponse,
+  invalidateJobCaches,
+  safeRedisGet,
+  safeRedisSetex,
+} from '../services/jobCache.service.js';
 import { parseJobDescription } from '../services/llm.service.js';
 import { emitToUser } from '../config/socketServer.js';
 
-// BUG FIX (Bug 3): Added to support getJobApplicants response typing
-interface ApplicantWithProfile {
+// ============================================================================
+// TYPE DEFINITIONS
+// ============================================================================
+
+/**
+ * Expected shape of request body when creating a new job posting.
+ */
+interface CreateJobBody {
+  title?: string;
+  description?: string;
+  minCgpa?: number | string;
+  minExperience?: number | string;
+}
+
+interface UpdateJobBody {
+  title?: string;
+  description?: string;
+  minCgpa?: number | string;
+  minExperience?: number | string;
+  isActive?: boolean;
+}
+/**
+ * Normalized applicant response returned to the recruiter dashboard.
+ */
+export interface ApplicantResponse {
   id: string;
   matchScore: number | null;
   status: string;
   appliedAt: Date;
-  conversation?: { id: string } | null;
-  conversationId?: string | null;
+  conversationId: string | null;
   student: {
     id: string;
     firstName: string;
@@ -25,99 +89,45 @@ interface ApplicantWithProfile {
   };
 }
 
-// =============================================================================
-// resolveParam — narrows Express params (string | string[]) → string
-// =============================================================================
-// Express types req.params values as `string | string[]` under strict nodenext.
-// Route params are always a single string — this helper asserts that safely.
-// =============================================================================
+// ============================================================================
+// HELPER UTILITIES
+// ============================================================================
+
+/**
+ * Safely extracts a single string parameter from Express req.params.
+ * Express types req.params as `string | string[]` under strict NodeNext module resolution.
+ */
 function resolveParam(param: string | string[] | undefined): string {
   if (Array.isArray(param)) return param[0] ?? '';
   return param ?? '';
 }
 
-// =============================================================================
-// Redis Key Registry & TTL Constants
-// =============================================================================
-// Centralising key strings prevents typos across controller actions.
-// Invalidation logic (DEL jobs:all) depends on this matching exactly.
-// =============================================================================
-const CACHE_KEYS = {
-  allJobs: 'jobs:all',
-  singleJob: (id: string) => `job:${id}`,
-} as const;
-
-const TTL = {
-  singleJob: 86_400,  // 24 hours — individual jobs rarely change after creation
-  allJobs:    3_600,  // 1 hour  — proactively invalidated on every new post anyway
-} as const;
-
-// =============================================================================
-// Graceful Redis wrapper
-// =============================================================================
-// ALL Redis operations are wrapped in this helper. If Redis is temporarily
-// unavailable, it logs and returns null — the caller falls through to PostgreSQL.
-// This ensures zero cascading failures: Redis down ≠ API down.
-// =============================================================================
-async function safeRedisGet(key: string): Promise<string | null> {
-  try {
-    return await redisClient.get(key);
-  } catch (err) {
-    console.error(`[Cache] GET "${key}" failed — falling back to DB:`, err);
-    return null;
-  }
-}
-
-async function safeRedisSetex(key: string, ttl: number, value: string): Promise<void> {
-  try {
-    await redisClient.setex(key, ttl, value);
-    console.log(`[Cache] SET "${key}" (TTL: ${ttl}s)`);
-  } catch (err) {
-    console.error(`[Cache] SETEX "${key}" failed — data still returned from DB:`, err);
-    // Non-fatal: the response is still sent, just not cached this cycle
-  }
-}
-
-async function safeRedisDel(key: string): Promise<void> {
-  try {
-    await redisClient.del(key);
-    console.log(`[Cache] DEL "${key}" (invalidated)`);
-  } catch (err) {
-    console.error(`[Cache] DEL "${key}" failed:`, err);
-  }
-}
+// ============================================================================
+// 1. JOB POSTING CREATION & LISTING
+// ============================================================================
 
 /**
- * Creates a new job posting and extracts structured hiring criteria via LLM.
- *
- * @param {Request} req - Express request object.
- * @param {Response} res - Express response object.
- *
- * @architecture
- * Zero-Token Recurring Cost Strategy: The job description is parsed by the LLM exactly once 
- * during creation. The extracted schema (skills, CGPA, experience) is persisted to the database. 
- * All subsequent matching queries execute locally in O(1) time without triggering external APIs.
+ * POST /api/jobs
+ * Creates a new job posting, parses requirements using Gemini AI, and invalidates cache.
+ * 
+ * EXECUTION FLOW:
+ * 1. Validate required fields (`title`, `description`).
+ * 2. Send `description` to Google Gemini (`parseJobDescription`) to extract:
+ *    - `requiredSkills`: Array of technical skill strings (e.g., ["React", "PostgreSQL"])
+ *    - `minCgpa`: Minimum academic score (fallback if recruiter left blank)
+ *    - `minExperience`: Minimum years of experience (fallback if recruiter left blank)
+ * 3. Save the job to PostgreSQL via Prisma.
+ * 4. Prime single-job cache (`job:<id>`) and invalidate the global list cache (`jobs:all`).
  */
 export const createJob = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
-  const { title, description } = req.body as {
-    title?: string;
-    description?: string;
-    minCgpa?: unknown;      // BUG FIX (Bug 2): typed as unknown to force explicit cast
-    minExperience?: unknown; // Prevents trusting JSON type coercion silently
-  };
+  const { title, description } = req.body as CreateJobBody;
 
-  // BUG FIX (Bug 2): Explicitly cast with parseFloat() server-side.
-  // The frontend sends parseFloat(string) but we NEVER trust incoming types.
-  // `!isNaN(x)` check means we use ANY valid number the recruiter provided
-  // (including 0.0), falling back to LLM only if the field was left completely empty.
-  const parsedMinCgpa     = parseFloat(String(req.body.minCgpa ?? ''));
-  const parsedMinExperience = parseFloat(String(req.body.minExperience ?? ''));
-
+  // Defensive input validation
   if (!title?.trim() || !description?.trim()) {
     res.status(400).json({
       success: false,
@@ -126,19 +136,19 @@ export const createJob = async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
+  // Parse recruiter-provided numbers safely
+  const parsedMinCgpa = parseFloat(String(req.body.minCgpa ?? ''));
+  const parsedMinExperience = parseFloat(String(req.body.minExperience ?? ''));
+
   const { userId: recruiterId } = req.user;
 
-  // ── Step 1: LLM Parse (one-time, never repeated for this job) ──────────────
+  // Step 1: Extract criteria using Gemini AI (runs once per job posting)
   let parsedCriteria: Awaited<ReturnType<typeof parseJobDescription>>;
   try {
-    console.log(`[LLM] Parsing job description for: "${title}"`);
+    console.log(`[Job Controller] Invoking Gemini AI for job: "${title}"`);
     parsedCriteria = await parseJobDescription(description);
-    console.log(
-      `[LLM] Parsed — skills: ${parsedCriteria.requiredSkills.length}, ` +
-      `minCgpa: ${parsedCriteria.minCgpa}, minExp: ${parsedCriteria.minExperience}yr`,
-    );
-  } catch (llmError) {
-    console.error('[LLM] parseJobDescription failed:', llmError);
+  } catch (error) {
+    console.error('[Job Controller] Gemini parsing failed:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to parse job description with AI service. Please try again.',
@@ -146,7 +156,7 @@ export const createJob = async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
-  // ── Step 2: Persist to PostgreSQL ──────────────────────────────────────────
+  // Step 2: Persist job record in PostgreSQL
   let job: Awaited<ReturnType<typeof prisma.job.create>>;
   try {
     job = await prisma.job.create({
@@ -155,33 +165,23 @@ export const createJob = async (req: Request, res: Response): Promise<void> => {
         title: title.trim(),
         description: description.trim(),
         requiredSkills: parsedCriteria.requiredSkills,
-        // BUG FIX (Bug 2): Use !isNaN() instead of `> 0` — this respects explicit 0.0
-        // values and is not fooled by string coercion. If recruiter left the field blank
-        // (resulting in NaN), fall back to the LLM-parsed value.
-        minCgpa:       !isNaN(parsedMinCgpa) ? parsedMinCgpa : parsedCriteria.minCgpa,
+        // If recruiter explicitly provided a valid number, use it; otherwise fallback to AI suggestion
+        minCgpa: !isNaN(parsedMinCgpa) ? parsedMinCgpa : parsedCriteria.minCgpa,
         minExperience: !isNaN(parsedMinExperience) ? parsedMinExperience : parsedCriteria.minExperience,
-        isActive:      true,
+        isActive: true,
       },
     });
-  } catch (dbError) {
-    console.error('[DB] job.create failed:', dbError);
+  } catch (error) {
+    console.error('[Job Controller] Database insert failed:', error);
     res.status(500).json({
       success: false,
-      message: 'Failed to save job posting to the database.',
+      message: 'Failed to save job posting to database.',
     });
     return;
   }
 
-  // ── Step 3: Prime individual job cache ─────────────────────────────────────
-  // Serialise the full job record so single-job GETs (GET /api/jobs/:id)
-  // never touch the DB on the first read either.
-  const serialised = JSON.stringify(job);
-  await safeRedisSetex(CACHE_KEYS.singleJob(job.id), TTL.singleJob, serialised);
-
-  // ── Step 4: Invalidate the all-jobs list cache ─────────────────────────────
-  // The cached list is now stale. DEL forces the next GET /api/jobs to
-  // rebuild from PostgreSQL with the new job included.
-  await safeRedisDel(CACHE_KEYS.allJobs);
+  // Step 3: Cache synchronization (Cache-Aside pattern)
+  await invalidateJobCaches(job.id);
 
   res.status(201).json({
     success: true,
@@ -191,65 +191,34 @@ export const createJob = async (req: Request, res: Response): Promise<void> => {
 };
 
 /**
- * Retrieves all active job postings for the global feed.
- *
- * @param {Request} req - Express request object.
- * @param {Response} res - Express response object.
- *
- * @architecture
- * Cache-first read strategy utilizing Redis. If a cache miss occurs, data is fetched 
- * from PostgreSQL, cached, and returned. Graceful degradation ensures that if the Redis 
- * layer is unavailable, queries safely fall through directly to PostgreSQL.
+ * GET /api/jobs
+ * Retrieves all active job postings with Redis cache acceleration.
  */
 export const getAllJobs = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
-  // ── Cache Check ────────────────────────────────────────────────────────────
-  const cached = await safeRedisGet(CACHE_KEYS.allJobs);
+  const bypassCache =
+    process.env['ALLOW_CACHE_BYPASS'] === 'true' && req.query['nocache'] === 'true';
 
-  if (cached !== null) {
-    console.log('[Cache] HIT jobs:all — returning from Redis');
-    res.status(200).json({
-      success: true,
-      source: 'cache',
-      data: JSON.parse(cached) as unknown[],
-    });
-    return;
-  }
-
-  // ── Cache Miss: query PostgreSQL ───────────────────────────────────────────
-  console.log('[Cache] MISS jobs:all — querying DB');
   try {
-    const jobs = await prisma.job.findMany({
-      where: { isActive: true },
-      orderBy: { createdAt: 'desc' },
-      // Include recruiter company name so the student feed has context
-      // Include the number of applications for Admin/Recruiter views
-      include: {
-        recruiter: {
-          select: {
-            recruiterProfile: { select: { companyName: true, designation: true } },
-          },
-        },
-        _count: {
-          select: { applications: true },
-        },
-      },
+    const acceptsGzip = req.acceptsEncodings('gzip') === 'gzip';
+    const { bodyBuffer, contentEncoding } = await getActiveJobsHttpResponse({
+      bypassCache,
+      acceptsGzip,
     });
 
-    // ── Prime the cache for subsequent requests ──────────────────────────────
-    await safeRedisSetex(CACHE_KEYS.allJobs, TTL.allJobs, JSON.stringify(jobs));
-
-    res.status(200).json({
-      success: true,
-      source: 'database',
-      data: jobs,
-    });
-  } catch (dbError) {
-    console.error('[DB] job.findMany failed:', dbError);
+    res.status(200);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (contentEncoding === 'gzip') {
+      res.setHeader('Content-Encoding', 'gzip');
+    }
+    res.send(bodyBuffer);
+  } catch (error) {
+    console.error('[Job Controller] Error in getAllJobs:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to retrieve job listings.',
@@ -258,27 +227,203 @@ export const getAllJobs = async (req: Request, res: Response): Promise<void> => 
 };
 
 /**
- * Retrieves job postings created by the authenticated recruiter.
- *
- * @param {Request} req - Express request object.
- * @param {Response} res - Express response object.
+ * GET /api/jobs/:id
+ * Retrieves a single job posting using Redis Cache-Aside (`job:<id>`).
  */
-export const getMyJobs = async (req: Request, res: Response): Promise<void> => {
+export const getJobById = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
-  const { userId: recruiterId } = req.user; // BUG FIX: strict per-user scoping
+  const id = resolveParam(req.params['id']).trim();
+  if (!id) {
+    res.status(400).json({ success: false, message: 'Job ID is required.' });
+    return;
+  }
+
+  const cacheKey = JOB_CACHE_KEYS.singleJob(id);
+  const cached = await safeRedisGet(cacheKey);
+  if (cached !== null) {
+    try {
+      res.status(200).json({
+        success: true,
+        source: 'cache',
+        data: JSON.parse(cached) as unknown,
+      });
+      return;
+    } catch {
+      await invalidateJobCaches(id);
+    }
+  }
+
+  try {
+    const job = await prisma.job.findUnique({
+      where: { id },
+      include: ACTIVE_JOBS_INCLUDE,
+    });
+
+    if (!job) {
+      res.status(404).json({ success: false, message: 'Job posting not found.' });
+      return;
+    }
+
+    await safeRedisSetex(cacheKey, JOB_CACHE_TTL.singleJob, JSON.stringify(job));
+
+    res.status(200).json({
+      success: true,
+      source: 'database',
+      data: job,
+    });
+  } catch (error) {
+    console.error('[Job Controller] Error in getJobById:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to retrieve job details.',
+    });
+  }
+};
+
+/**
+ * PATCH /api/jobs/:id
+ * Updates a job posting (title, description, cutoffs, or active status) and evicts Redis caches.
+ */
+export const updateJob = async (req: Request, res: Response): Promise<void> => {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
+    return;
+  }
+
+  const id = resolveParam(req.params['id']).trim();
+  if (!id) {
+    res.status(400).json({ success: false, message: 'Job ID is required.' });
+    return;
+  }
+
+  const { userId, role } = req.user;
+  const { title, description, minCgpa, minExperience, isActive } = req.body as UpdateJobBody;
+
+  const updateData: Prisma.JobUpdateInput = {};
+
+  if (title !== undefined) {
+    if (typeof title !== 'string' || !title.trim()) {
+      res.status(400).json({ success: false, message: 'Title must be a non-empty string.' });
+      return;
+    }
+    updateData.title = title.trim();
+  }
+
+  let trimmedDescription: string | undefined;
+  if (description !== undefined) {
+    if (typeof description !== 'string' || !description.trim()) {
+      res.status(400).json({ success: false, message: 'Description must be a non-empty string.' });
+      return;
+    }
+    trimmedDescription = description.trim();
+    updateData.description = trimmedDescription;
+  }
+
+  if (minCgpa !== undefined && String(minCgpa).trim() !== '') {
+    const parsedCgpa = parseFloat(String(minCgpa));
+    if (isNaN(parsedCgpa) || parsedCgpa < 0 || parsedCgpa > 10) {
+      res.status(400).json({ success: false, message: 'minCgpa must be a number between 0 and 10.' });
+      return;
+    }
+    updateData.minCgpa = parsedCgpa;
+  }
+
+  if (minExperience !== undefined && String(minExperience).trim() !== '') {
+    const parsedExp = parseFloat(String(minExperience));
+    if (isNaN(parsedExp) || parsedExp < 0) {
+      res.status(400).json({ success: false, message: 'minExperience must be a non-negative number.' });
+      return;
+    }
+    updateData.minExperience = parsedExp;
+  }
+
+  if (isActive !== undefined) {
+    if (typeof isActive !== 'boolean') {
+      res.status(400).json({ success: false, message: 'isActive must be a boolean.' });
+      return;
+    }
+    updateData.isActive = isActive;
+  }
+
+  if (Object.keys(updateData).length === 0) {
+    res.status(400).json({ success: false, message: 'Provide at least one valid field to update.' });
+    return;
+  }
+
+  try {
+    const existing = await prisma.job.findUnique({ where: { id } });
+
+    if (!existing) {
+      res.status(404).json({ success: false, message: 'Job not found.' });
+      return;
+    }
+
+    if (role !== 'ADMIN' && existing.recruiterId !== userId) {
+      res.status(403).json({ success: false, message: 'Forbidden. You cannot update this job.' });
+      return;
+    }
+
+    // Re-extract required skills only if description text actually changed
+    if (trimmedDescription !== undefined && trimmedDescription !== existing.description) {
+      try {
+        const parsedCriteria = await parseJobDescription(trimmedDescription);
+        updateData.requiredSkills = parsedCriteria.requiredSkills;
+      } catch (aiError) {
+        console.error('[Job Controller] Gemini re-parsing failed during job update:', aiError);
+        res.status(500).json({
+          success: false,
+          message: 'Failed to re-parse updated job description with AI service.',
+        });
+        return;
+      }
+    }
+
+    const updated = await prisma.job.update({
+      where: { id },
+      data: updateData,
+      include: ACTIVE_JOBS_INCLUDE,
+    });
+
+    // Synchronously invalidate cached job feed and single-job entry
+    await invalidateJobCaches(id);
+
+    res.status(200).json({
+      success: true,
+      message: 'Job posting updated successfully.',
+      data: updated,
+    });
+  } catch (error) {
+    console.error('[Job Controller] Error in updateJob:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to update job posting.',
+    });
+  }
+};
+
+/**
+ * GET /api/jobs/my-postings
+ * Retrieves all job postings created by the currently authenticated recruiter.
+ */
+export const getMyJobs = async (req: Request, res: Response): Promise<void> => {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
+    return;
+  }
+
+  const { userId: recruiterId } = req.user;
 
   try {
     const jobs = await prisma.job.findMany({
-      where: { recruiterId }, // ← THE FIX: only this recruiter's own jobs
+      where: { recruiterId }, // Strictly scoped to authenticated recruiter
       orderBy: { createdAt: 'desc' },
       include: {
-        // Application count for dashboard stats card
         _count: {
-          select: { applications: true },
+          select: { applications: true }, // Display candidate count badge on recruiter dashboard
         },
       },
     });
@@ -288,8 +433,8 @@ export const getMyJobs = async (req: Request, res: Response): Promise<void> => {
       source: 'database',
       data: jobs,
     });
-  } catch (dbError) {
-    console.error('[DB] getMyJobs failed:', dbError);
+  } catch (error) {
+    console.error('[Job Controller] Error in getMyJobs:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to retrieve your job postings.',
@@ -298,24 +443,20 @@ export const getMyJobs = async (req: Request, res: Response): Promise<void> => {
 };
 
 /**
+ * GET /api/jobs/:jobId/applicants
  * Retrieves a ranked list of student applicants for a specific job posting.
- *
- * @param {Request} req - Express request object.
- * @param {Response} res - Express response object.
  * 
- * @architecture
- * Data Isolation: Strictly enforces that only the job owner (recruiter) or an Admin 
- * can view the applicants. Candidates are returned pre-sorted by their algorithmic 
- * matchScore descending.
+ * SECURITY:
+ * - Only the recruiter who created the job (or an ADMIN) can view applicants.
+ * - Candidates are sorted descending by `matchScore` so top matches appear first.
  */
 export const getJobApplicants = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
   const { userId, role } = req.user;
-  // resolveParam narrows Express's `string | string[]` to a plain string
   const jobId = resolveParam(req.params['jobId']);
 
   if (!jobId.trim()) {
@@ -324,18 +465,17 @@ export const getJobApplicants = async (req: Request, res: Response): Promise<voi
   }
 
   try {
-    // Step 1: Verify the job exists and the requester owns it (or is Admin)
+    // 1. Verify job exists and requester has permission
     const job = await prisma.job.findUnique({
-      where: { id: jobId }, // jobId is now a guaranteed string (no string[])
+      where: { id: jobId },
       select: { id: true, title: true, recruiterId: true },
     });
 
     if (!job) {
-      res.status(404).json({ success: false, message: 'Job not found.' });
+      res.status(404).json({ success: false, message: 'Job posting not found.' });
       return;
     }
 
-    // Authorization: only the job owner or an Admin may view applicants
     if (role !== 'ADMIN' && job.recruiterId !== userId) {
       res.status(403).json({
         success: false,
@@ -344,10 +484,10 @@ export const getJobApplicants = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    // Step 2: Fetch all real applications with joined student profile data & conversation
+    // 2. Fetch candidates sorted by algorithm match score descending
     const applications = await prisma.application.findMany({
-      where: { jobId }, // jobId is a guaranteed string
-      orderBy: { matchScore: 'desc' }, // Best match first — mirrors recruiter UX
+      where: { jobId },
+      orderBy: { matchScore: 'desc' },
       include: {
         conversation: { select: { id: true } },
         student: {
@@ -360,16 +500,21 @@ export const getJobApplicants = async (req: Request, res: Response): Promise<voi
             experienceYears: true,
             resumeUrl:       true,
             parsedSkills:    true,
-            user: { select: { email: true } }, // For recruiter contact
+            user: { select: { email: true } },
           },
         },
       },
     });
 
-    const mapped = applications.map(app => ({
-      ...app,
+    // 3. Map to clean typed response structure
+    const mapped: ApplicantResponse[] = applications.map((app) => ({
+      id: app.id,
+      matchScore: app.matchScore,
+      status: app.status,
+      appliedAt: app.appliedAt,
       conversationId: app.conversation?.id ?? null,
-    })) as unknown as ApplicantWithProfile[];
+      student: app.student,
+    }));
 
     res.status(200).json({
       success: true,
@@ -377,8 +522,8 @@ export const getJobApplicants = async (req: Request, res: Response): Promise<voi
       totalApplicants: mapped.length,
       data: mapped,
     });
-  } catch (dbError) {
-    console.error('[DB] getJobApplicants failed:', dbError);
+  } catch (error) {
+    console.error('[Job Controller] Error in getJobApplicants:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to retrieve applicants for this job.',
@@ -387,30 +532,27 @@ export const getJobApplicants = async (req: Request, res: Response): Promise<voi
 };
 
 /**
- * Deletes a specific job posting and invalidates relevant caches.
- *
- * @param {Request} req - Express request object.
- * @param {Response} res - Express response object.
+ * DELETE /api/jobs/:id
+ * Deletes a job posting and invalidates Redis caches.
  */
 export const deleteJob = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
-  // resolveParam narrows Express's `string | string[]` to a plain string
   const id = resolveParam(req.params['id']);
   const { userId, role } = req.user;
 
   try {
     const job = await prisma.job.findUnique({ where: { id } });
-    
+
     if (!job) {
       res.status(404).json({ success: false, message: 'Job not found.' });
       return;
     }
 
-    // Only the recruiter who posted it or an Admin can delete it
+    // Only the job creator or an Admin can delete it
     if (role !== 'ADMIN' && job.recruiterId !== userId) {
       res.status(403).json({ success: false, message: 'Forbidden. You cannot delete this job.' });
       return;
@@ -418,16 +560,15 @@ export const deleteJob = async (req: Request, res: Response): Promise<void> => {
 
     await prisma.job.delete({ where: { id } });
 
-    // Invalidate both single-job and all-jobs caches
-    await safeRedisDel(CACHE_KEYS.singleJob(id));
-    await safeRedisDel(CACHE_KEYS.allJobs);
+    // Evict caches
+    await invalidateJobCaches(id);
 
     res.status(200).json({
       success: true,
       message: 'Job successfully deleted.',
     });
-  } catch (dbError) {
-    console.error('[DB] job.delete failed:', dbError);
+  } catch (error) {
+    console.error('[Job Controller] Error in deleteJob:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to delete job.',
@@ -435,19 +576,18 @@ export const deleteJob = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
+// ============================================================================
+// 2. ADMIN PLATFORM METRICS
+// ============================================================================
 
-// =============================================================================
-// getAdminStats
-// =============================================================================
-// GET /api/jobs/admin-stats
-//
-// Returns real-time platform-wide counts for the Admin Dashboard.
-// Runs 3 parallel Prisma queries using Promise.all for efficiency.
-// No caching — admin stats are always served fresh.
-// =============================================================================
+/**
+ * GET /api/jobs/admin-stats
+ * Aggregates platform-wide metrics for the Admin Dashboard.
+ * Uses `Promise.all` to execute counts in parallel across PostgreSQL tables.
+ */
 export const getAdminStats = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
@@ -466,30 +606,38 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
         activeJobCount,
       },
     });
-  } catch (dbError) {
-    console.error('[DB] getAdminStats failed:', dbError);
-    res.status(500).json({ success: false, message: 'Failed to fetch admin statistics.' });
+  } catch (error) {
+    console.error('[Job Controller] Error in getAdminStats:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Failed to fetch admin statistics.' 
+    });
   }
 };
 
+// ============================================================================
+// 3. APPLICATION STATUS & SHORTLISTING WORKFLOW
+// ============================================================================
+
 /**
- * Updates application status (`PENDING`, `SHORTLISTED`, `REJECTED`).
- *
- * @state_transitions
- * - SHORTLISTED:
- *   1. Upserts 1-on-1 `Conversation` connecting candidate and recruiter.
- *   2. Provisions persistent `APPLICATION_SHORTLISTED` notification.
- *   3. Emits `application:status_changed` and `notification:new` over WebSocket for instant UI celebration and unlocked chat drawer.
- * - REJECTED:
- *   1. Provisions courteous `APPLICATION_REJECTED` notification.
- *   2. Emits `application:status_changed` over WebSocket for instant state synchronization.
- *
- * @authorization Strictly restricted to the job's creator (`recruiterId === userId`) or system `ADMIN`.
- * @route PATCH /api/jobs/applications/:id/status
+ * PATCH /api/jobs/applications/:id/status
+ * Transitions application status to 'SHORTLISTED' or 'REJECTED'.
+ * 
+ * SHORTLISTING STATE TRANSITION:
+ * 1. Updates `Application.status = 'SHORTLISTED'` in PostgreSQL.
+ * 2. Creates/upserts a 1-on-1 `Conversation` record linking Recruiter and Student.
+ * 3. Creates an in-app `Notification` record for the candidate.
+ * 4. Pushes real-time WebSocket events (`application:status_changed` & `notification:new`)
+ *    so the candidate's browser instantly displays a celebration banner and unlocks the chat.
+ * 
+ * REJECTION STATE TRANSITION:
+ * 1. Updates `Application.status = 'REJECTED'`.
+ * 2. Creates a courteous notification record.
+ * 3. Pushes real-time WebSocket status sync.
  */
 export const updateApplicationStatus = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
@@ -528,7 +676,7 @@ export const updateApplicationStatus = async (req: Request, res: Response): Prom
       return;
     }
 
-    // Security check: Only the recruiter who posted the job or an ADMIN can update status
+    // Authorization: Only the job poster or an Admin can modify applicant status
     if (role !== 'ADMIN' && application.job.recruiterId !== userId) {
       res.status(403).json({
         success: false,
@@ -546,7 +694,7 @@ export const updateApplicationStatus = async (req: Request, res: Response): Prom
     let conversationId: string | null = application.conversation?.id ?? null;
 
     if (status === 'SHORTLISTED') {
-      // 1. Upsert Conversation
+      // 1. Create or retrieve existing Conversation for 1-on-1 messaging
       const conversation = await prisma.conversation.upsert({
         where: { applicationId: application.id },
         create: {
@@ -558,18 +706,18 @@ export const updateApplicationStatus = async (req: Request, res: Response): Prom
       });
       conversationId = conversation.id;
 
-      // 2. Create in-app Notification for student
+      // 2. Create in-app Notification record in DB
       const notif = await prisma.notification.create({
         data: {
           userId: application.student.userId,
           type: 'APPLICATION_SHORTLISTED',
-          title: '🎉 You have been Shortlisted!',
-          message: `Congratulations! Your application for "${application.job.title}" has been shortlisted. Real-time chat with the recruiter is now open!`,
+          title: 'You have been Shortlisted!',
+          message: `Congratulations! Your application for "${application.job.title}" has been shortlisted. Direct chat with the recruiter is now open.`,
           linkUrl: `/student/dashboard?conversationId=${conversation.id}`,
         },
       });
 
-      // 3. Emit real-time events to student
+      // 3. Broadcast instant WebSocket updates to candidate's socket connection
       emitToUser(application.student.userId, 'application:status_changed', {
         applicationId: application.id,
         jobId: application.job.id,
@@ -579,18 +727,18 @@ export const updateApplicationStatus = async (req: Request, res: Response): Prom
       });
       emitToUser(application.student.userId, 'notification:new', notif);
     } else if (status === 'REJECTED') {
-      // 1. Create in-app Notification for student
+      // 1. Create rejection notification in DB
       const notif = await prisma.notification.create({
         data: {
           userId: application.student.userId,
           type: 'APPLICATION_REJECTED',
           title: 'Application Status Update',
           message: `Your application for "${application.job.title}" has been reviewed. The recruiter has chosen to proceed with other candidates.`,
-          linkUrl: `/student/dashboard`,
+          linkUrl: '/student/dashboard',
         },
       });
 
-      // 2. Emit real-time events to student
+      // 2. Broadcast instant WebSocket status sync
       emitToUser(application.student.userId, 'application:status_changed', {
         applicationId: application.id,
         jobId: application.job.id,
@@ -609,7 +757,10 @@ export const updateApplicationStatus = async (req: Request, res: Response): Prom
       },
     });
   } catch (error) {
-    console.error('[updateApplicationStatus] Error:', error);
-    res.status(500).json({ success: false, message: 'Failed to update application status.' });
+    console.error('[Job Controller] Error in updateApplicationStatus:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Failed to update application status.' 
+    });
   }
 };

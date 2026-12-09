@@ -1,9 +1,32 @@
 /**
- * @file NotificationBell.tsx
- * @description Real-Time In-App Notification Center & Popover.
- * Synchronizes incoming system and hiring events live via Socket.io,
- * synthesizes acoustic notifications via the Web Audio API,
- * and enables instantaneous unread filtering, batch read, and dismissal.
+ * ============================================================================
+ * REAL-TIME NOTIFICATION BELL & POPOVER (NotificationBell.tsx)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Renders the bell icon and badge counter in the top navigation bar.
+ * - Displays a sleek dropdown popover listing the user's latest alerts.
+ * - Synchronizes in real time: listens to the `notification:new` WebSocket event.
+ * - Plays an audio chime upon new incoming alerts using the Web Audio API.
+ * - Supports filtering (All vs Unread), individual dismissal, and batch mark-all-read.
+ * - Handles deep-linking: Clicking a "Shortlisted" or "New Message" notification
+ *   automatically slides open the Live Chat Drawer with the relevant conversation!
+ * 
+ * TOP INTERVIEW CONCEPTS:
+ * 1. Web Audio API Synthesis (`playNotificationChime`):
+ *    - Instead of downloading a heavy external .mp3 file, this function uses
+ *      the browser's native `AudioContext` to generate a pure harmonic tone
+ *      (D5 587.33Hz -> A5 880Hz) programmatically in 0 network bytes!
+ * 2. Real-Time Push vs REST Hydration:
+ *    - On mount: Calls `GET /api/notifications` via Axios to populate history.
+ *    - Live: Listens to Socket.io event `notification:new` to prepend new alerts
+ *      instantly without requiring the user to refresh the page.
+ * 
+ * CONNECTS TO:
+ * - Axios Client (`../lib/axios.ts`): REST endpoints (`/notifications`, `/notifications/:id/read`)
+ * - Socket Client (`../lib/socket.ts`): Real-time event listener (`notification:new`)
+ * - Chat Store (`../store/chatStore.ts`): Programmatically opens 1-on-1 chat
+ * ============================================================================
  */
 
 import { useState, useEffect, useRef, useMemo } from 'react';
@@ -38,30 +61,43 @@ export interface AppNotification {
   createdAt: string;
 }
 
-// Synthesizes a clean two-tone chime (D5 -> A5) without external audio file assets
+/**
+ * Synthesizes a pleasant two-tone chime (D5 -> A5) via Web Audio API.
+ * Requires zero external audio file downloads!
+ */
 export function playNotificationChime(): void {
   try {
     const AudioContextClass =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioContextClass) return;
+
     const ctx = new AudioContextClass();
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
+
     osc.connect(gain);
     gain.connect(ctx.destination);
+
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
-    osc.frequency.setValueAtTime(880, ctx.currentTime + 0.08); // A5
+    // Frequency sequence: D5 note transitioning to A5 note
+    osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+    osc.frequency.setValueAtTime(880, ctx.currentTime + 0.08);
+
+    // Smooth exponential volume ramp-down to eliminate audio clicks
     gain.gain.setValueAtTime(0.12, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
+
     osc.start();
     osc.stop(ctx.currentTime + 0.35);
   } catch {
-    // Autoplay policy or unsupported audio environment — gracefully ignore
+    // Gracefully ignore autoplay permission blocks
   }
 }
 
+/**
+ * Converts ISO date string into human-readable relative time (e.g., '5m ago', '2h ago').
+ */
 function formatRelativeTime(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime();
   const mins = Math.floor(diff / 60000);
@@ -74,12 +110,12 @@ function formatRelativeTime(dateStr: string): string {
   return new Date(dateStr).toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-interface Props {
+interface NotificationBellProps {
   onOpenChat?: (conversationId?: string) => void;
   className?: string;
 }
 
-export default function NotificationBell({ onOpenChat, className = '' }: Props) {
+export default function NotificationBell({ onOpenChat, className = '' }: NotificationBellProps) {
   const navigate = useNavigate();
   const openChatFromStore = useChatStore((s) => s.openChat);
 
@@ -91,7 +127,9 @@ export default function NotificationBell({ onOpenChat, className = '' }: Props) 
 
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Fetch notifications from REST API
+  /**
+   * Fetches latest notification history via REST API.
+   */
   const fetchNotifications = async () => {
     try {
       setLoading(true);
@@ -99,22 +137,25 @@ export default function NotificationBell({ onOpenChat, className = '' }: Props) 
         success: boolean;
         data: { notifications: AppNotification[]; unreadCount: number };
       }>('/notifications');
+
       if (res.data.success) {
         setNotifications(res.data.data.notifications);
         setUnreadCount(res.data.data.unreadCount);
       }
-    } catch (err) {
-      console.warn('[NotificationBell] Failed to fetch notifications:', err);
+    } catch (error) {
+      console.warn('[NotificationBell] Failed to fetch notifications:', error);
     } finally {
       setLoading(false);
     }
   };
 
+  // Initial load and WebSocket subscription
   useEffect(() => {
     void fetchNotifications();
 
-    // Listen to real-time notifications via Socket.io
     const socket = getSocket();
+
+    // Push listener for live incoming notifications
     const handleNewNotification = (notif: AppNotification) => {
       setNotifications((prev) => [notif, ...prev.filter((n) => n.id !== notif.id)]);
       setUnreadCount((prev) => prev + 1);
@@ -135,29 +176,33 @@ export default function NotificationBell({ onOpenChat, className = '' }: Props) 
         setIsOpen(false);
       }
     };
+
     if (isOpen) {
       document.addEventListener('mousedown', handleClickOutside);
     }
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
+  /**
+   * Handles user clicking an individual notification item.
+   */
   const handleNotificationClick = async (notif: AppNotification) => {
-    // Mark as read if not already
+    // 1. Mark as read on server if unread
     if (!notif.isRead) {
       try {
         await api.patch(`/notifications/${notif.id}/read`);
         setNotifications((prev) =>
-          prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n)),
+          prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n))
         );
         setUnreadCount((prev) => Math.max(0, prev - 1));
-      } catch (err) {
-        console.error('[NotificationBell] Failed to mark notification as read:', err);
+      } catch (error) {
+        console.error('[NotificationBell] Failed to mark notification as read:', error);
       }
     }
 
     setIsOpen(false);
 
-    // If notification has a conversation link, open live chat
+    // 2. Check for conversation link to open Live Chat Drawer directly
     if (notif.linkUrl?.includes('conversationId=')) {
       const match = notif.linkUrl.match(/conversationId=([^&]+)/);
       if (match?.[1]) {
@@ -170,22 +215,28 @@ export default function NotificationBell({ onOpenChat, className = '' }: Props) 
       }
     }
 
-    // Otherwise navigate to destination URL if present
+    // 3. Otherwise navigate to target path
     if (notif.linkUrl) {
       navigate(notif.linkUrl);
     }
   };
 
+  /**
+   * Marks all notifications as read in a single batch operation.
+   */
   const handleMarkAllRead = async () => {
     try {
       await api.patch('/notifications/mark-all-read');
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
       setUnreadCount(0);
-    } catch (err) {
-      console.error('[NotificationBell] Failed to mark all as read:', err);
+    } catch (error) {
+      console.error('[NotificationBell] Failed to mark all read:', error);
     }
   };
 
+  /**
+   * Deletes a notification item permanently.
+   */
   const handleDeleteNotification = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     try {
@@ -197,11 +248,14 @@ export default function NotificationBell({ onOpenChat, className = '' }: Props) 
         }
         return prev.filter((n) => n.id !== id);
       });
-    } catch (err) {
-      console.error('[NotificationBell] Failed to delete notification:', err);
+    } catch (error) {
+      console.error('[NotificationBell] Failed to delete notification:', error);
     }
   };
 
+  /**
+   * Returns a contextual icon matching the notification type.
+   */
   const getIcon = (type: AppNotification['type']) => {
     switch (type) {
       case 'APPLICATION_SHORTLISTED':
@@ -217,6 +271,7 @@ export default function NotificationBell({ onOpenChat, className = '' }: Props) 
     }
   };
 
+  // Memoized filter for performance
   const filteredNotifications = useMemo(() => {
     if (filter === 'unread') {
       return notifications.filter((n) => !n.isRead);
@@ -245,7 +300,7 @@ export default function NotificationBell({ onOpenChat, className = '' }: Props) 
         )}
       </button>
 
-      {/* Popover Dropdown */}
+      {/* Dropdown Popover */}
       {isOpen && (
         <div
           className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-slate-900 border border-slate-800 shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
@@ -311,12 +366,12 @@ export default function NotificationBell({ onOpenChat, className = '' }: Props) 
             <span className="text-[10px] text-slate-500 font-medium">Real-time sync</span>
           </div>
 
-          {/* Notification List */}
+          {/* Notification Items List */}
           <div className="max-h-[380px] overflow-y-auto divide-y divide-slate-800/60">
             {loading && notifications.length === 0 ? (
               <div className="py-12 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
                 <span className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-                <span>Loading notifications…</span>
+                <span>Loading notifications...</span>
               </div>
             ) : filteredNotifications.length === 0 ? (
               <div className="py-12 text-center px-4">

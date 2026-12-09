@@ -1,42 +1,57 @@
+/**
+ * ============================================================================
+ * ADMIN & PLACEMENT CELL DASHBOARD (Dashboard.tsx)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Provides college placement officers and system administrators with a central
+ *   overview of university recruitment activity.
+ * - Displays platform metric cards:
+ *   1. Total Registered Students (`prisma.studentProfile.count()`)
+ *   2. Active Job Postings (`prisma.job.count({ where: { isActive: true } })`)
+ *   3. Total Applications Processed (`prisma.application.count()`)
+ * - Displays a live activity table of all job postings across recruiters,
+ *   including applicant counts, extracted skills, and active status.
+ * - Supports parallel data refreshment via `Promise.all([fetchJobs(), fetchStats()])`.
+ * 
+ * CONNECTS TO:
+ * - Axios Client (`../../lib/axios.ts`): GET `/jobs/admin-stats` and GET `/jobs`
+ * ============================================================================
+ */
+
 import { useEffect, useState, useCallback } from 'react';
 import { Users, Briefcase, FileText, Loader2, RefreshCw, TrendingUp, TrendingDown } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../../lib/axios';
 import { cn } from '../../lib/cn';
 
-// =============================================================================
-// Types (UNCHANGED)
-// =============================================================================
 interface Job {
-  id:             string;
-  title:          string;
+  id: string;
+  title: string;
   requiredSkills: string[];
-  isActive:       boolean;
-  createdAt:      string;
-  _count?:        { applications: number };
+  isActive: boolean;
+  createdAt: string;
+  _count?: { applications: number };
   recruiter?: {
     recruiterProfile?: { companyName: string; designation: string } | null;
   };
 }
 
-// =============================================================================
-// Admin Dashboard
-// REDESIGN: Stripe-style metric cards, clean data table, enterprise light theme.
-// Stats are now fetched in real-time from /api/jobs/admin-stats.
-// =============================================================================
-
 interface AdminStats {
-  totalStudents:      number;
-  totalApplications:  number;
-  activeJobCount:     number;
+  totalStudents: number;
+  totalApplications: number;
+  activeJobCount: number;
 }
 
 export default function AdminDashboard() {
-  const [jobs,       setJobs]       = useState<Job[]>([]);
-  const [loading,    setLoading]    = useState(true);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [loading, setLoading] = useState(true);
   const [adminStats, setAdminStats] = useState<AdminStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
 
+  /**
+   * Fetches all job postings across all recruiters.
+   */
   const fetchJobs = useCallback(async () => {
     setLoading(true);
     try {
@@ -49,6 +64,9 @@ export default function AdminDashboard() {
     }
   }, []);
 
+  /**
+   * Fetches real-time aggregated metrics from database.
+   */
   const fetchStats = useCallback(async () => {
     setStatsLoading(true);
     try {
@@ -61,6 +79,9 @@ export default function AdminDashboard() {
     }
   }, []);
 
+  /**
+   * Triggers parallel re-fetch of all dashboard data.
+   */
   const handleRefreshAll = useCallback(async () => {
     await Promise.all([fetchJobs(), fetchStats()]);
   }, [fetchJobs, fetchStats]);
@@ -72,38 +93,37 @@ export default function AdminDashboard() {
 
   const stats = [
     {
-      label:   'Total Registered Students',
-      value:   statsLoading ? '…' : (adminStats?.totalStudents ?? 0).toLocaleString(),
-      trend:   'All time',
+      label: 'Total Registered Students',
+      value: statsLoading ? '...' : (adminStats?.totalStudents ?? 0).toLocaleString(),
+      trend: 'All time',
       trendUp: true,
-      icon:    <Users size={20} className="text-indigo-600" />,
-      iconBg:  'bg-indigo-50',
-      sub:     'Registered on platform',
+      icon: <Users size={20} className="text-indigo-600" />,
+      iconBg: 'bg-indigo-50',
+      sub: 'Registered on platform',
     },
     {
-      label:   'Active Job Postings',
-      value:   statsLoading ? '…' : (adminStats?.activeJobCount ?? 0).toLocaleString(),
-      trend:   'Live now',
+      label: 'Active Job Postings',
+      value: statsLoading ? '...' : (adminStats?.activeJobCount ?? 0).toLocaleString(),
+      trend: 'Live now',
       trendUp: true,
-      icon:    <Briefcase size={20} className="text-emerald-600" />,
-      iconBg:  'bg-emerald-50',
-      sub:     'Across all recruiters',
+      icon: <Briefcase size={20} className="text-emerald-600" />,
+      iconBg: 'bg-emerald-50',
+      sub: 'Across all recruiters',
     },
     {
-      label:   'Total Applications Processed',
-      value:   statsLoading ? '…' : (adminStats?.totalApplications ?? 0).toLocaleString(),
-      trend:   'All time',
+      label: 'Total Applications Processed',
+      value: statsLoading ? '...' : (adminStats?.totalApplications ?? 0).toLocaleString(),
+      trend: 'All time',
       trendUp: true,
-      icon:    <FileText size={20} className="text-violet-600" />,
-      iconBg:  'bg-violet-50',
-      sub:     'Submitted by students',
+      icon: <FileText size={20} className="text-violet-600" />,
+      iconBg: 'bg-violet-50',
+      sub: 'Submitted by students',
     },
   ];
 
-
   return (
     <div className="space-y-6 animate-fade-in w-full">
-      {/* ── Page header ──────────────────────────────────────────────────── */}
+      {/* Page Header */}
       <div className="section-header">
         <h1 className="text-2xl font-black text-slate-900">
           Admin Dashboard
@@ -113,10 +133,9 @@ export default function AdminDashboard() {
         </p>
       </div>
 
-      {/* ── Stripe-style Stats grid — 3 cols ──────────────────────────────── */}
+      {/* Metric Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {statsLoading ? (
-          // Skeleton cards while stats load
           Array.from({ length: 3 }).map((_, i) => (
             <div key={i} className="stat-card animate-pulse">
               <div className="flex items-start justify-between mb-4">
@@ -138,12 +157,9 @@ export default function AdminDashboard() {
                   'flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full',
                   trendUp
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-red-50 text-red-700 border border-red-200',
+                    : 'bg-red-50 text-red-700 border border-red-200'
                 )}>
-                  {trendUp
-                    ? <TrendingUp size={11} />
-                    : <TrendingDown size={11} />
-                  }
+                  {trendUp ? <TrendingUp size={11} /> : <TrendingDown size={11} />}
                   {trend}
                 </span>
               </div>
@@ -157,7 +173,7 @@ export default function AdminDashboard() {
         )}
       </div>
 
-      {/* ── System Activity Table ────────────────────────────────────────── */}
+      {/* Global Activity Table */}
       <div className="enterprise-card overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-white">
           <h2 className="text-sm font-bold text-slate-700 flex items-center gap-2">
@@ -245,9 +261,9 @@ export default function AdminDashboard() {
                         'px-2.5 py-1 rounded-full text-xs font-bold border',
                         job.isActive
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-slate-100 text-slate-500 border-slate-200',
+                          : 'bg-slate-100 text-slate-500 border-slate-200'
                       )}>
-                        {job.isActive ? '● Active' : '● Closed'}
+                        {job.isActive ? 'Active' : 'Closed'}
                       </span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-slate-400 text-xs font-medium">

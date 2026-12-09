@@ -1,12 +1,41 @@
+/**
+ * ============================================================================
+ * EXPRESS APPLICATION PIPELINE (app.ts)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Initializes the Express application instance.
+ * - Configures core middleware pipeline:
+ *   1. Reverse Proxy Trust (for cloud deployment environments like Render)
+ *   2. HTTP Security Headers (Helmet)
+ *   3. Cross-Origin Resource Sharing (CORS) with frontend whitelist
+ *   4. JSON Body Parsing
+ *   5. HTTP Request Logging (Morgan)
+ *   6. Ephemeral Session & Passport OAuth Handshake
+ *   7. Global Denial-of-Service / Brute-Force Rate Limiting
+ * - Mounts all modular API routers (`/api/auth`, `/api/student`, `/api/jobs`, etc.).
+ * - Exposes `/api/health` for automated uptime monitoring and Docker health checks.
+ * 
+ * WHY MIDDLEWARE ORDER MATTERS:
+ * Express executes middleware sequentially from top to bottom.
+ * - Security headers (Helmet) and CORS MUST run before route handlers to protect every response.
+ * - `express.json()` MUST parse the request body BEFORE route controllers attempt to read `req.body`.
+ * - Rate limiter MUST run early to reject malicious traffic before database queries execute.
+ * 
+ * CONNECTS TO:
+ * - Passport Config (`./config/passport.js`): OAuth Google authentication
+ * - Rate Limiter (`./middlewares/rateLimiter.js`): IP request throttling
+ * - All Route Modules (`./routes/*.routes.js`): Subsystem endpoint handlers
+ * ============================================================================
+ */
+
 import express from 'express';
 import type { Application, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import session from 'express-session';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { globalRateLimiter } from './middlewares/rateLimiter.js';
+
+import { globalRateLimiter, authRateLimiter } from './middlewares/rateLimiter.js';
 import authRoutes from './routes/auth.routes.js';
 import studentRoutes from './routes/student.routes.js';
 import jobRoutes from './routes/job.routes.js';
@@ -15,23 +44,37 @@ import chatRoutes from './routes/chat.routes.js';
 import notificationRoutes from './routes/notification.routes.js';
 import passport from './config/passport.js';
 
-// ESM-safe __dirname
-const __filename = fileURLToPath(import.meta.url);
-const __dirname  = dirname(__filename);
-
+// Initialize Express application
 const app: Application = express();
 
-// Trust the first proxy hop (Render's load balancer).
-// Without this, express-rate-limit throws ERR_ERL_UNEXPECTED_X_FORWARDED_FOR
-// because it sees the X-Forwarded-For header but the proxy isn't trusted.
+// ============================================================================
+// 1. REVERSE PROXY & HOSTING CONFIGURATION
+// ============================================================================
+
+/**
+ * Trust the first reverse-proxy hop (e.g., Render, Nginx, AWS CloudFront).
+ * Crucial for cloud platforms: without this setting, `express-rate-limit` sees
+ * the load balancer's internal IP instead of the client's real public IP,
+ * leading to false-positive rate limit blocks across all users.
+ */
 app.set('trust proxy', 1);
 
-// =============================================================================
-// Security Middlewares
-// =============================================================================
+// ============================================================================
+// 2. SECURITY HEADERS & CORS
+// ============================================================================
+
+/**
+ * Helmet sets security-related HTTP response headers:
+ * - HSTS (Strict-Transport-Security) forces HTTPS
+ * - X-Frame-Options prevents clickjacking attacks
+ * - X-Content-Type-Options prevents MIME sniffing
+ */
 app.use(helmet());
 
-// CORS: allow both local dev and production frontend origins
+/**
+ * Allowed frontend origins for Cross-Origin Resource Sharing (CORS).
+ * Allows local development (Vite on :5173) and production frontend URL.
+ */
 const allowedOrigins = [
   'http://localhost:5173',
   process.env['FRONTEND_URL'] ?? '',
@@ -40,59 +83,59 @@ const allowedOrigins = [
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. mobile apps, Postman, server-to-server)
+      // Allow requests with no origin (e.g., mobile apps, Postman, curl, or server-to-server health checks)
       if (!origin) return callback(null, true);
       if (allowedOrigins.includes(origin)) return callback(null, true);
-      callback(new Error(`CORS: origin ${origin} not allowed`));
+      callback(new Error(`CORS Error: Origin ${origin} not permitted.`));
     },
-    credentials: true,
-  }),
+    credentials: true, // Allow cookies and authorization headers across origins
+  })
 );
 
+// ============================================================================
+// 3. PARSING & REQUEST LOGGING
+// ============================================================================
+
+// Parse incoming requests with application/json payloads
 app.use(express.json());
+
+// Log incoming HTTP requests in development format (METHOD URL STATUS RESPONSE_TIME)
 app.use(morgan('dev'));
 
-// =============================================================================
-// Session — Required by Passport internals even in stateless JWT mode
-// =============================================================================
-// The session is ephemeral (no persistent store) and used only during the OAuth
-// redirect handshake. After googleCallback fires and issues a JWT, the session
-// is no longer needed — all subsequent API calls are authenticated via Bearer token.
-// =============================================================================
-app.use(
-  session({
-    secret:            process.env['JWT_SECRET'] ?? 'careernest-session-secret',
-    resave:            false,
-    saveUninitialized: false,
-    cookie: { secure: process.env['NODE_ENV'] === 'production', maxAge: 5 * 60 * 1000 }, // 5-min TTL
-  }),
-);
+// ============================================================================
+// 4. STATELESS PASSPORT INITIALIZATION
+// ============================================================================
 
-// =============================================================================
-// Passport — OAuth Strategy Initialization
-// =============================================================================
 app.use(passport.initialize());
-app.use(passport.session());
 
-// Global rate limiter — applied before any route is processed
+// ============================================================================
+// 5. GLOBAL RATE LIMITING
+// ============================================================================
+
+// Protects all API endpoints from abusive traffic and brute-force attacks (100 reqs / 15 mins)
 app.use(globalRateLimiter);
 
-// =============================================================================
-// Static File Serving — /uploads
-// =============================================================================
-app.use('/uploads', express.static(join(__dirname, '../uploads')));
+// ============================================================================
+// 6. SYSTEM HEALTH CHECK
+// ============================================================================
 
-// =============================================================================
-// Health Check
-// =============================================================================
+/**
+ * GET /api/health
+ * Lightweight health check endpoint for monitoring uptime, Docker containers, and load balancers.
+ */
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.status(200).json({ status: 'ok', message: 'API is healthy' });
+  res.status(200).json({ 
+    status: 'ok', 
+    timestamp: new Date().toISOString(),
+    message: 'CareerNest Backend API is healthy and operational.' 
+  });
 });
 
-// =============================================================================
-// API Routes
-// =============================================================================
-app.use('/api/auth', authRoutes);
+// ============================================================================
+// 7. MOUNT MODULAR API ROUTERS
+// ============================================================================
+
+app.use('/api/auth', authRateLimiter, authRoutes);
 app.use('/api/student', studentRoutes);
 app.use('/api/jobs', jobRoutes);
 app.use('/api/eligibility', eligibilityRoutes);

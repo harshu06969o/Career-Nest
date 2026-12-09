@@ -1,11 +1,15 @@
-node_modules
-# Keep environment variables out of version control
-.env
-
-/src/generated/prisma
-
-# Resume uploads
-uploads/
+# Dependencies & build output
 node_modules/
 dist/
+src/generated/prisma/
+
+# Environment variables (keep .env.example tracked)
 .env
+.env.*
+!.env.example
+
+# Generated uploads, benchmark outputs & coverage
+uploads/
+benchmarks/results/
+coverage/
+*.log

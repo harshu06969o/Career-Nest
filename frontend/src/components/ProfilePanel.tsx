@@ -1,3 +1,31 @@
+/**
+ * ============================================================================
+ * SLIDE-OUT PROFILE SETTINGS DRAWER (ProfilePanel.tsx)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Provides a slide-out drawer allowing authenticated users to view and update
+ *   their profile information without navigating away from their current page.
+ * - Dynamically adapts its form fields according to user role:
+ *   * STUDENT: First/Last name, College, CGPA, Years of Experience, and AI-extracted skills.
+ *   * RECRUITER: Company Name and Professional Designation.
+ *   * ADMIN: Informational message indicating system-managed administrative status.
+ * - Locks page scroll while open (`overflow: hidden`) to maintain focus.
+ * 
+ * ARCHITECTURAL CONCEPTS:
+ * 1. Role-Adaptive Form Rendering:
+ *    - Instead of creating separate pages or modals for students and recruiters,
+ *      a single polymorphic component adapts based on `user.role`.
+ * 2. Background Scroll Locking:
+ *    - Uses a `useEffect` cleanup hook to freeze `document.body.style.overflow`,
+ *      preventing double-scrollbar jitter and background scrolling on mobile.
+ * 
+ * CONNECTS TO:
+ * - Axios Client (`../lib/axios.ts`): Calls `/student/profile` or `/student/recruiter-profile`
+ * - Auth Store (`../store/authStore.ts`): Reads `user` role and handles sign-out
+ * ============================================================================
+ */
+
 import { useState, useEffect, useCallback } from 'react';
 import { X, Save, Loader2, LogOut, Briefcase, GraduationCap, Shield } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -28,7 +56,7 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Student State
+  // Student Form State
   const [studentForm, setStudentForm] = useState<StudentProfile>({
     firstName: '',
     lastName: '',
@@ -38,12 +66,15 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
     parsedSkills: [],
   });
 
-  // Recruiter State
+  // Recruiter Form State
   const [recruiterForm, setRecruiterForm] = useState<RecruiterProfile>({
     companyName: '',
     designation: '',
   });
 
+  /**
+   * Fetches profile data from backend based on the active user role.
+   */
   const fetchProfile = useCallback(async () => {
     if (!user) return;
     
@@ -63,10 +94,10 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
     }
   }, [user]);
 
+  // Synchronize drawer visibility and lock background scrolling
   useEffect(() => {
     if (isOpen) {
       void fetchProfile();
-      // Prevent body scroll when panel is open
       document.body.style.overflow = 'hidden';
     } else {
       document.body.style.overflow = 'auto';
@@ -76,6 +107,9 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
     };
   }, [isOpen, fetchProfile]);
 
+  /**
+   * Persists form changes to PostgreSQL.
+   */
   const handleSave = async () => {
     if (!user) return;
 
@@ -96,7 +130,10 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
     }
   };
 
-  const getInitials = () => {
+  /**
+   * Computes display initials for the avatar badge.
+   */
+  const getInitials = (): string => {
     if (user?.role === 'STUDENT') {
       const f = studentForm.firstName || '';
       const l = studentForm.lastName || '';
@@ -112,16 +149,16 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
 
   return (
     <>
-      {/* Overlay */}
+      {/* Translucent Backdrop */}
       <div 
         className="fixed inset-0 bg-slate-900/20 backdrop-blur-sm z-[100] transition-opacity"
         onClick={onClose}
       />
 
-      {/* Slide-in Panel */}
+      {/* Slide-in Drawer Container */}
       <div className="fixed top-0 right-0 h-full w-full max-w-md bg-white shadow-2xl z-[110] transform transition-transform duration-300 ease-in-out flex flex-col border-l border-slate-200">
         
-        {/* Header */}
+        {/* Drawer Header */}
         <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50">
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-md">
@@ -140,7 +177,7 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
           </button>
         </div>
 
-        {/* Content */}
+        {/* Form Body */}
         <div className="flex-1 overflow-y-auto p-6">
           {loading ? (
             <div className="flex flex-col items-center justify-center h-40 text-slate-400 gap-3">
@@ -150,7 +187,7 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
           ) : (
             <div className="space-y-5">
               
-              {/* Role Badge Section */}
+              {/* Account Type Card */}
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-100 mb-6 flex items-center justify-between">
                 <div>
                   <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Account Type</p>
@@ -163,6 +200,7 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
                 </div>
               </div>
 
+              {/* 1. STUDENT PROFILE FIELDS */}
               {user?.role === 'STUDENT' && (
                 <>
                   <div className="grid grid-cols-2 gap-4">
@@ -198,7 +236,7 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
 
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-1.5">
-                      <label className="text-sm font-semibold text-slate-700">CGPA</label>
+                      <label className="text-sm font-semibold text-slate-700">CGPA (0 - 10)</label>
                       <input
                         type="number"
                         min="0"
@@ -226,18 +264,19 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
                     <div className="space-y-2 pt-2">
                       <label className="text-sm font-semibold text-slate-700">Skills (from Resume)</label>
                       <div className="flex flex-wrap gap-2">
-                        {studentForm.parsedSkills.map((s) => (
-                          <span key={s} className="px-2 py-1 bg-indigo-50 text-indigo-700 text-xs font-semibold rounded-md border border-indigo-100">
-                            {s}
+                        {studentForm.parsedSkills.map((skill) => (
+                          <span key={skill} className="px-2 py-1 bg-indigo-50 text-indigo-700 text-xs font-semibold rounded-md border border-indigo-100">
+                            {skill}
                           </span>
                         ))}
                       </div>
-                      <p className="text-xs text-slate-400 mt-1">Re-upload your resume to update skills.</p>
+                      <p className="text-xs text-slate-400 mt-1">Re-upload your resume to refresh parsed skills.</p>
                     </div>
                   )}
                 </>
               )}
 
+              {/* 2. RECRUITER PROFILE FIELDS */}
               {user?.role === 'RECRUITER' && (
                 <>
                   <div className="space-y-1.5">
@@ -261,16 +300,19 @@ export default function ProfilePanel({ isOpen, onClose }: ProfilePanelProps) {
                 </>
               )}
 
+              {/* 3. ADMIN READ-ONLY NOTICE */}
               {user?.role === 'ADMIN' && (
                 <div className="p-4 bg-rose-50 text-rose-700 rounded-xl border border-rose-100 flex items-center justify-center">
-                  <p className="text-sm font-medium text-center">Admin accounts are system-managed.<br/>No editable profile fields.</p>
+                  <p className="text-sm font-medium text-center">
+                    Admin accounts are system-managed.<br/>No editable profile fields.
+                  </p>
                 </div>
               )}
             </div>
           )}
         </div>
 
-        {/* Footer Actions */}
+        {/* Drawer Actions Footer */}
         <div className="p-6 border-t border-slate-100 bg-white space-y-3">
           {user?.role !== 'ADMIN' && (
             <button

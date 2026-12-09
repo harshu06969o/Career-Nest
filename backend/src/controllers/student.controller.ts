@@ -1,29 +1,88 @@
+/**
+ * ============================================================================
+ * STUDENT & RECRUITER PROFILE CONTROLLER (student.controller.ts)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Manages user profile data for both Students and Recruiters.
+ * - Handles Student profile retrieval and updates (name, college, CGPA, experience).
+ * - Handles Recruiter profile retrieval and updates (company name, designation).
+ * - Orchestrates the async Resume Upload pipeline:
+ *   1. Receives Cloudinary-hosted PDF URL from Multer middleware.
+ *   2. Saves the initial URL to the database.
+ *   3. Enqueues a background job in BullMQ for AI parsing.
+ *   4. Returns HTTP 202 Accepted immediately so the client UI stays ultra-fast.
+ * 
+ * SECURITY & DATA ISOLATION:
+ * - All queries strictly use `req.user.userId` extracted from the verified JWT.
+ * - A user can NEVER view or update another user's profile through these routes.
+ * 
+ * CONNECTS TO:
+ * - Prisma Client (`../config/prismaClient.js`): PostgreSQL ORM for DB read/write
+ * - BullMQ Queue (`../config/bullmq.js`): Enqueues 'parse-resume' background job
+ * - Cloudinary: Pre-uploaded PDF storage (managed via upload.middleware.ts)
+ * - Resume Parser Worker (`../workers/resumeParser.worker.ts`): Consumes the enqueued job
+ * ============================================================================
+ */
+
+import { randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
+import { v2 as cloudinary } from 'cloudinary';
+import type { Queue } from 'bullmq';
 import prisma from '../config/prismaClient.js';
-import { resumeQueue } from '../config/bullmq.js';
+import { resumeQueue, RESUME_JOB_DEFAULT_OPTIONS } from '../config/bullmq.js';
+import { uploadPdfBufferToCloudinary } from '../middlewares/upload.middleware.js';
+import {
+  RESUME_FOLDER,
+  deriveDeterministicResumeJobId,
+  issueSignedUploadIntent,
+  verifySignedUploadRequest,
+} from '../services/resumeUploadSecurity.service.js';
 
 /**
- * Retrieves the profile of the currently authenticated student.
- *
- * @param {Request} req - Express request object.
- * @param {Response} res - Express response object.
+ * Interface for expected request body when updating a Student profile.
+ */
+interface UpdateStudentProfileBody {
+  firstName?: string;
+  lastName?: string;
+  college?: string;
+  cgpa?: number | string;
+  experienceYears?: number | string;
+}
+
+/**
+ * Interface for expected request body when updating a Recruiter profile.
+ */
+interface UpdateRecruiterProfileBody {
+  companyName?: string;
+  designation?: string;
+}
+
+// ============================================================================
+// 1. STUDENT PROFILE CONTROLLERS
+// ============================================================================
+
+/**
+ * GET /api/student/profile
+ * Retrieves the full profile of the currently logged-in student.
  * 
- * @architecture
- * Data Isolation: Strictly scopes the database query to `req.user.userId`. A student 
- * can only ever fetch their own profile, completely eliminating cross-user data leakage.
+ * HOW IT WORKS:
+ * 1. Reads `req.user.userId` from the verified JWT token.
+ * 2. Queries PostgreSQL via Prisma `findUnique` on the StudentProfile table.
+ * 3. Returns the profile fields including parsed AI skills and resume URL.
  */
 export const getProfile = async (req: Request, res: Response): Promise<void> => {
-  // verifyToken guarantees req.user — narrow defensively for TypeScript strict mode
+  // Defensive guard: Ensure user context exists from verifyToken middleware
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
-  const { userId } = req.user; // BUG FIX: always scoped to the authenticated user's ID
+  const { userId } = req.user;
 
   try {
     const profile = await prisma.studentProfile.findUnique({
-      where: { userId }, // Strict per-user filter — never returns another user's profile
+      where: { userId }, // Scoped strictly to the logged-in user
       select: {
         id:              true,
         firstName:       true,
@@ -37,7 +96,7 @@ export const getProfile = async (req: Request, res: Response): Promise<void> => 
     });
 
     if (!profile) {
-      // 404 is expected for new users who haven't completed onboarding
+      // 404 indicates the account exists in Users table, but StudentProfile hasn't been set up yet
       res.status(404).json({
         success: false,
         message: 'Student profile not found. Please complete your profile setup.',
@@ -46,44 +105,55 @@ export const getProfile = async (req: Request, res: Response): Promise<void> => 
     }
 
     res.status(200).json({ success: true, data: profile });
-  } catch (dbError) {
-    console.error('[DB] studentProfile.findUnique (getProfile) failed:', dbError);
+  } catch (error) {
+    console.error('[Student Controller] Error in getProfile:', error);
     res.status(500).json({ success: false, message: 'Failed to retrieve profile.' });
   }
 };
 
 /**
- * Updates the basic profile information for the authenticated student.
- *
- * @param {Request} req - Express request object.
- * @param {Response} res - Express response object.
+ * PUT /api/student/profile
+ * Updates or creates (upserts) the student's profile information.
+ * 
+ * HOW IT WORKS:
+ * 1. Reads update fields from request body: firstName, lastName, college, cgpa, experienceYears.
+ * 2. Validates numerical inputs (CGPA must be between 0.0 and 10.0).
+ * 3. Performs a Prisma `upsert`:
+ *    - If profile exists: updates only the provided fields.
+ *    - If profile does not exist: creates a new StudentProfile record.
+ * 4. Returns the updated profile to update client state immediately.
  */
 export const updateProfile = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
   const { userId } = req.user;
+  const { firstName, lastName, college, cgpa, experienceYears } = req.body as UpdateStudentProfileBody;
 
-  const { firstName, lastName, college, cgpa, experienceYears } = req.body as {
-    firstName?: string;
-    lastName?: string;
-    college?: string;
-    cgpa?: number;
-    experienceYears?: number;
-  };
-
-  // Validate CGPA range
+  // Validate CGPA range (0.0 to 10.0 standard Indian & international scale)
   const cgpaFloat = cgpa !== undefined ? parseFloat(String(cgpa)) : undefined;
   if (cgpaFloat !== undefined && (isNaN(cgpaFloat) || cgpaFloat < 0 || cgpaFloat > 10)) {
-    res.status(400).json({ success: false, message: 'cgpa must be a number between 0.0 and 10.0.' });
+    res.status(400).json({ 
+      success: false, 
+      message: 'CGPA must be a valid number between 0.0 and 10.0.' 
+    });
     return;
   }
 
+  // Parse experience years safely as a float or undefined
   const expFloat = experienceYears !== undefined ? parseFloat(String(experienceYears)) : undefined;
+  if (expFloat !== undefined && (isNaN(expFloat) || expFloat < 0)) {
+    res.status(400).json({
+      success: false,
+      message: 'Experience years must be a valid positive number.',
+    });
+    return;
+  }
 
   try {
+    // Upsert guarantees safe idempotent execution (updates if row exists, inserts if not)
     await prisma.studentProfile.upsert({
       where: { userId },
       update: {
@@ -101,119 +171,290 @@ export const updateProfile = async (req: Request, res: Response): Promise<void> 
         cgpa:      cgpaFloat !== undefined ? cgpaFloat : 0,
         experienceYears: expFloat !== undefined ? expFloat : 0,
         parsedSkills: [],
-      }
+      },
     });
 
-    // Return updated profile
+    // Fetch and return the fresh updated record
     const updated = await prisma.studentProfile.findUnique({
       where: { userId },
-      select: { id: true, firstName: true, lastName: true, college: true, cgpa: true, experienceYears: true, resumeUrl: true, parsedSkills: true },
+      select: {
+        id:              true,
+        firstName:       true,
+        lastName:        true,
+        college:         true,
+        cgpa:            true,
+        experienceYears: true,
+        resumeUrl:       true,
+        parsedSkills:    true,
+      },
     });
 
-    res.status(200).json({ success: true, message: 'Profile updated successfully.', data: updated });
-  } catch (dbError) {
-    console.error('[DB] studentProfile.updateMany (updateProfile) failed:', dbError);
+    res.status(200).json({ 
+      success: true, 
+      message: 'Profile updated successfully.', 
+      data: updated 
+    });
+  } catch (error) {
+    console.error('[Student Controller] Error in updateProfile:', error);
     res.status(500).json({ success: false, message: 'Failed to update profile.' });
   }
 };
 
 /**
- * Handles the PDF resume upload asynchronously.
- *
- * @architecture — Async Pipeline (BullMQ + WebSocket)
- * 1. Cloudinary upload is already done by the multer middleware before this runs.
- * 2. This handler enqueues a BullMQ job with { resumeUrl, userId } and returns
- *    HTTP 202 Accepted immediately — the client gets a response in < 200ms.
- * 3. The background worker (resumeParser.worker.ts) does the heavy lifting:
- *    PDF extraction → Gemini LLM parsing → DB upsert.
- * 4. When the worker finishes, it emits 'resume:parsed' (or 'resume:parse-failed')
- *    via Socket.io directly to the authenticated user's socket(s).
- * 5. The frontend listens for these events and updates the UI without polling.
+ * GET /api/student/resume-signature
+ * Issues a short-lived HMAC signature so the browser can stream the PDF
+ * directly to Cloudinary without routing binary traffic through Express.
  */
-export const uploadResume = async (req: Request, res: Response): Promise<void> => {
+export const getResumeUploadSignature = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
-  if (!req.file) {
-    res.status(400).json({
+  const cloudName = process.env['CLOUDINARY_CLOUD_NAME']?.trim() ?? '';
+  const apiKey = process.env['CLOUDINARY_API_KEY']?.trim() ?? '';
+  const apiSecret = process.env['CLOUDINARY_API_SECRET']?.trim() ?? '';
+
+  if (!cloudName || !apiKey || !apiSecret) {
+    res.status(500).json({
       success: false,
-      message: 'No file received. Attach a PDF using the form field name "resume".',
+      message: 'Cloudinary storage credentials are not configured on the server.',
     });
     return;
   }
 
   const { userId } = req.user;
-
-  // multer-storage-cloudinary v4 populates req.file.path with the secure_url.
-  // However, for resource_type:'raw', some versions use req.file.secure_url.
-  // We try both and prefer the HTTPS URL to guarantee it is fetchable.
-  const fileInfo = req.file as Express.Multer.File & { secure_url?: string; path?: string };
-  const resumeUrl = fileInfo.secure_url ?? fileInfo.path ?? '';
-
-  if (!resumeUrl || !resumeUrl.startsWith('http')) {
-    console.error('[Upload] Could not resolve a valid Cloudinary URL from req.file');
-    res.status(500).json({ success: false, message: 'Upload succeeded but could not get file URL. Please try again.' });
-    return;
-  }
-
-  // Persist the raw resumeUrl immediately so the student can see it in their
-  // profile while the AI is still analysing in the background.
   try {
-    await prisma.studentProfile.upsert({
-      where:  { userId },
-      update: { resumeUrl },
-      create: {
-        userId,
-        firstName:       '',
-        lastName:        '',
-        college:         'Unknown College',
-        resumeUrl,
-        parsedSkills:    [],
-        experienceYears: 0,
-        cgpa:            0,
+    const { timestamp, shortPublicId, expectedPublicId, uploadToken, expiresAt } =
+      issueSignedUploadIntent(userId);
+
+    const signature = cloudinary.utils.api_sign_request(
+      {
+        folder: RESUME_FOLDER,
+        public_id: shortPublicId,
+        timestamp,
+      },
+      apiSecret,
+    );
+
+    res.status(200).json({
+      success: true,
+      data: {
+        cloudName,
+        apiKey,
+        timestamp,
+        signature,
+        folder: RESUME_FOLDER,
+        publicId: shortPublicId,
+        expectedPublicId,
+        uploadToken,
+        expiresAt,
+        uploadUrl: `https://api.cloudinary.com/v1_1/${cloudName}/raw/upload`,
       },
     });
-  } catch (dbError) {
-    console.error('[DB Write] Could not persist resumeUrl:', dbError);
-    // Non-fatal — the worker will upsert the full record anyway
+  } catch (error) {
+    console.error('[Student Controller] Failed to issue upload signature:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to generate upload signature.',
+    });
   }
-
-  // Enqueue the heavy work — returns immediately
-  const job = await resumeQueue.add(
-    'parse-resume',
-    { resumeUrl, userId },
-    { jobId: `resume-${userId}-${Date.now()}` }
-  );
-
-  console.log(`[Upload] Job ${job.id} enqueued for user ${userId}`);
-
-  // 202 Accepted — processing is happening asynchronously
-  res.status(202).json({
-    success: true,
-    message: 'Resume uploaded! AI is analysing your skills in the background.',
-    data: {
-      jobId:     job.id,
-      resumeUrl,
-      // Skills will arrive via WebSocket event 'resume:parsed'
-    },
-  });
 };
 
 /**
- * Retrieves the recruiter profile associated with the authenticated user context.
- *
- * @param {Request} req - Express request object containing verified JWT user context.
- * @param {Response} res - Express response object.
- *
- * @throws 401 Unauthorized if request context lacks verified JWT token.
- * @throws 404 Not Found if recruiter profile record has not been provisioned.
- * @throws 500 Internal Server Error on database connection or query failure.
+ * GET /api/student/resume-status/:jobId
+ * Returns the live BullMQ processing state (`waiting`, `active`, `completed`, `failed`)
+ * scoped strictly to the authenticated student's job.
+ */
+export interface ResumeStatusDeps {
+  queue?: Pick<Queue, 'getJob'>;
+}
+
+export async function handleGetResumeStatus(
+  req: Request,
+  res: Response,
+  deps?: ResumeStatusDeps,
+): Promise<void> {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
+    return;
+  }
+
+  const rawJobId = req.params['jobId'];
+  const jobId = Array.isArray(rawJobId) ? (rawJobId[0] ?? '') : (rawJobId ?? '');
+
+  if (!jobId.trim()) {
+    res.status(400).json({ success: false, message: 'jobId parameter is required.' });
+    return;
+  }
+
+  const queue = deps?.queue ?? resumeQueue;
+  try {
+    const job = await queue.getJob(jobId.trim());
+    if (!job || (job.data as { userId?: string })?.userId !== req.user.userId) {
+      res.status(404).json({ success: false, message: 'Resume processing job not found.' });
+      return;
+    }
+
+    const state = await job.getState();
+    res.status(200).json({
+      success: true,
+      data: {
+        jobId: job.id,
+        status: state,
+        progress: job.progress,
+        ...(state === 'failed' && { failedReason: job.failedReason }),
+      },
+    });
+  } catch (error) {
+    console.error('[Student Controller] Error checking resume job status:', error);
+    res.status(503).json({
+      success: false,
+      message: 'Unable to query job queue status right now.',
+    });
+  }
+}
+
+export const getResumeStatus = async (req: Request, res: Response): Promise<void> =>
+  handleGetResumeStatus(req, res);
+
+export interface UploadResumeStageTimings {
+  uploadTokenValidationMs: number;
+  bullmqEnqueueMs: number;
+  bullmqJobStateMs: number;
+  totalHandlerMs: number;
+}
+
+export interface UploadResumeDeps {
+  queue?: Pick<Queue, 'add' | 'getJobState'>;
+  onTiming?: (timings: UploadResumeStageTimings) => void;
+}
+
+export async function handleUploadResume(
+  req: Request,
+  res: Response,
+  deps?: UploadResumeDeps,
+): Promise<void> {
+  const handlerStart = performance.now();
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
+    return;
+  }
+
+  const { userId } = req.user;
+  const cloudName = process.env['CLOUDINARY_CLOUD_NAME']?.trim() ?? '';
+  const queue = deps?.queue ?? resumeQueue;
+
+  let expectedPublicId = '';
+  let deterministicJobId = '';
+  let uploadTokenValidationMs = 0;
+
+  if (req.file) {
+    try {
+      const uploaded = await uploadPdfBufferToCloudinary(req.file.buffer, userId);
+      expectedPublicId = uploaded.publicId;
+      deterministicJobId = deriveDeterministicResumeJobId(randomBytes(16).toString('hex'));
+    } catch (uploadErr) {
+      console.error('[Student Controller] Multipart Cloudinary stream failed:', uploadErr);
+      res.status(502).json({
+        success: false,
+        message: 'Failed to store PDF on Cloudinary. Please try again.',
+      });
+      return;
+    }
+  } else {
+    const body =
+      typeof req.body === 'object' && req.body !== null && !Array.isArray(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+
+    if (!cloudName) {
+      res.status(500).json({
+        success: false,
+        message: 'Cloudinary storage is not configured on the server.',
+      });
+      return;
+    }
+
+    const tVerify0 = performance.now();
+    const verification = verifySignedUploadRequest({
+      uploadToken: body['uploadToken'],
+      rawPublicId: body['publicId'],
+      rawUrl: body['resumeUrl'],
+      userId,
+      cloudName,
+    });
+    uploadTokenValidationMs = performance.now() - tVerify0;
+
+    if (!verification.ok) {
+      res.status(verification.status).json({
+        success: false,
+        message: verification.message,
+      });
+      return;
+    }
+
+    expectedPublicId = verification.expectedPublicId;
+    deterministicJobId = verification.jobId;
+  }
+
+  try {
+    const tEnqueue0 = performance.now();
+    const job = await queue.add(
+      'parse-resume',
+      { expectedPublicId, userId },
+      {
+        ...RESUME_JOB_DEFAULT_OPTIONS,
+        jobId: deterministicJobId,
+      },
+    );
+    const bullmqEnqueueMs = performance.now() - tEnqueue0;
+
+    const resolvedJobId = job.id ?? deterministicJobId;
+    const tState0 = performance.now();
+    const status = await queue.getJobState(resolvedJobId);
+    const bullmqJobStateMs = performance.now() - tState0;
+
+    deps?.onTiming?.({
+      uploadTokenValidationMs: Number(uploadTokenValidationMs.toFixed(3)),
+      bullmqEnqueueMs: Number(bullmqEnqueueMs.toFixed(3)),
+      bullmqJobStateMs: Number(bullmqJobStateMs.toFixed(3)),
+      totalHandlerMs: Number((performance.now() - handlerStart).toFixed(3)),
+    });
+
+    console.log(`[BullMQ] Accepted resume job #${resolvedJobId} (state=${status}) for user ${userId}`);
+
+    res.status(202).json({
+      success: true,
+      message: 'Resume queued for verification and AI analysis.',
+      data: {
+        jobId: resolvedJobId,
+        status,
+      },
+    });
+  } catch (queueErr) {
+    console.error('[Student Controller] Failed to enqueue resume parsing job:', queueErr);
+    res.status(503).json({
+      success: false,
+      message: 'Background parsing queue is temporarily unavailable. Please retry shortly.',
+    });
+  }
+}
+
+export const uploadResume = async (req: Request, res: Response): Promise<void> =>
+  handleUploadResume(req, res);
+
+// ============================================================================
+// 2. RECRUITER PROFILE CONTROLLERS
+// ============================================================================
+
+/**
+ * GET /api/student/recruiter-profile
+ * Retrieves the profile of the currently logged-in recruiter (company, designation).
  */
 export const getRecruiterProfile = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
@@ -235,31 +476,24 @@ export const getRecruiterProfile = async (req: Request, res: Response): Promise<
     }
 
     res.status(200).json({ success: true, data: profile });
-  } catch (dbError) {
-    console.error('[DB] recruiterProfile.findUnique failed:', dbError);
+  } catch (error) {
+    console.error('[Student Controller] Error in getRecruiterProfile:', error);
     res.status(500).json({ success: false, message: 'Failed to retrieve recruiter profile.' });
   }
 };
 
 /**
- * Updates organizational metadata (company name, designation) for the authenticated recruiter.
- *
- * @param {Request} req - Express request containing sanitized partial updates in req.body.
- * @param {Response} res - Express response returning the mutated entity.
- *
- * @complexity Time: O(1) indexed lookup on unique foreign key `userId`. Space: O(1).
+ * PUT /api/student/recruiter-profile
+ * Updates the organizational details (company name, designation) for the recruiter.
  */
 export const updateRecruiterProfile = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
   const { userId } = req.user;
-  const { companyName, designation } = req.body as {
-    companyName?: string;
-    designation?: string;
-  };
+  const { companyName, designation } = req.body as UpdateRecruiterProfileBody;
 
   try {
     const result = await prisma.recruiterProfile.updateMany({
@@ -280,9 +514,13 @@ export const updateRecruiterProfile = async (req: Request, res: Response): Promi
       select: { id: true, companyName: true, designation: true },
     });
 
-    res.status(200).json({ success: true, message: 'Profile updated successfully.', data: updated });
-  } catch (dbError) {
-    console.error('[DB] recruiterProfile.updateMany failed:', dbError);
+    res.status(200).json({ 
+      success: true, 
+      message: 'Profile updated successfully.', 
+      data: updated 
+    });
+  } catch (error) {
+    console.error('[Student Controller] Error in updateRecruiterProfile:', error);
     res.status(500).json({ success: false, message: 'Failed to update recruiter profile.' });
   }
 };

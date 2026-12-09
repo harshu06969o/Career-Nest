@@ -1,31 +1,49 @@
 /**
- * @file chatStore.ts
- * @description Centralized Zustand state management store for the Live 1-on-1 Chat Drawer.
- * Decouples chat UI triggers from drawer implementation, enabling arbitrary components
- * (Navbar, ApplicantRows, MatchCards, Notification Bell popover) to programmatically open
- * or navigate to conversation channels without prop drilling.
+ * ============================================================================
+ * LIVE CHAT DRAWER STORE (chatStore.ts)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Manages the visibility and active conversation channel for the 1-on-1 Chat Drawer.
+ * - Allows ANY component in the app (Navbar, Notification popover, Candidate row, Job card)
+ *   to open the chat drawer with a single function call: `openChat(conversationId)`.
+ * 
+ * WHY USE A GLOBAL STORE FOR UI MODALS / DRAWERS?
+ * - Prop Drilling Problem: If chat state were kept in `<Layout>`, every child component
+ *   would need an `onOpenChat` callback passed down 3 to 5 levels of components.
+ * - Zustand Solution: Any component imports `useChatStore` and directly calls `openChat(id)`,
+ *   instantly sliding open the chat drawer with the selected candidate or recruiter!
+ * 
+ * CONNECTS TO:
+ * - Live Chat Drawer (`../components/LiveChatDrawer.tsx`): Reads `isOpen` and `activeConversationId`
+ * - Notification Bell (`../components/NotificationBell.tsx`): Opens chat when clicking shortlisted alerts
+ * - Student & Recruiter Dashboards: Opens chat when clicking "Message Candidate/Recruiter" buttons
+ * ============================================================================
  */
 
 import { create } from 'zustand';
 
 interface ChatStoreState {
-  /** Controls drawer slide-in visibility. */
   isOpen: boolean;
-  /** Active conversation channel ID to load immediately upon opening. */
   activeConversationId: string | null;
-  /**
-   * Opens the chat drawer, optionally focusing a specific conversation room.
-   * @param conversationId - Optional conversation UUID. If omitted, opens the channel list.
-   */
   openChat: (conversationId?: string | null) => void;
-  /** Closes the chat drawer and resets the active conversation pointer. */
   closeChat: () => void;
 }
 
 export const useChatStore = create<ChatStoreState>((set) => ({
   isOpen: false,
   activeConversationId: null,
+
+  /**
+   * Opens the chat drawer and optionally navigates directly to a conversation.
+   * If conversationId is omitted, opens the list of all conversations.
+   */
   openChat: (conversationId = null) =>
     set({ isOpen: true, activeConversationId: conversationId }),
-  closeChat: () => set({ isOpen: false, activeConversationId: null }),
+
+  /**
+   * Closes the chat drawer and resets the active conversation ID.
+   */
+  closeChat: () => 
+    set({ isOpen: false, activeConversationId: null }),
 }));

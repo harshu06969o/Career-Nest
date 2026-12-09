@@ -1,8 +1,51 @@
+/**
+ * ============================================================================
+ * ELIGIBILITY & MATCHING CONTROLLER (eligibility.controller.ts)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Manages candidate-to-job algorithmic compatibility and application submissions.
+ * - `checkAndApply`:
+ *   1. Verifies student profile & uploaded resume exist.
+ *   2. Evaluates the candidate against job requirements using our local $O(1)$ matcher.
+ *   3. Enforces an eligibility gate (`APPLY_THRESHOLD = 50%`). Candidates below 50%
+ *      cannot apply (saving recruiter time from unqualified applicants).
+ *   4. Persists the application in PostgreSQL. Handles duplicate attempts via
+ *      the unique database compound index `(studentId, jobId)` with HTTP 409 Conflict.
+ *   5. Invalidates the Redis `jobs:all` cache to update platform applicant counts.
+ *   6. Dispatches dual-channel alerts:
+ *      * Transactional confirmation email via Nodemailer (fire-and-forget).
+ *      * In-app notification + real-time WebSocket alert (`recruiter:new_applicant`) to recruiter.
+ * - `getStudentMatches`:
+ *   1. Retrieves all active jobs (from Redis cache or PostgreSQL).
+ *   2. Evaluates all jobs against the logged-in student's skills in memory.
+ *   3. Enriches each job with application status (`hasApplied`, `applicationStatus`, `conversationId`).
+ *   4. Sorts by algorithmic match score descending and returns the top 20 jobs.
+ * 
+ * ZERO-TOKEN EFFICIENCY:
+ * - Matching runs entirely in server memory without invoking external AI APIs.
+ * - Evaluating 1,000 jobs takes less than ~5 milliseconds!
+ * 
+ * CONNECTS TO:
+ * - Prisma Client (`../config/prismaClient.js`): Database queries & uniqueness enforcement
+ * - Redis Client (`../config/redisClient.js`): In-memory cache
+ * - Matcher Service (`../services/matcher.service.js`): Weighted scoring algorithm
+ * - Notification Service (`../services/notification.service.js`): Transactional SMTP emails
+ * - Socket Server (`../config/socketServer.js`): Instant recruiter notification
+ * ============================================================================
+ */
+
 import type { Request, Response } from 'express';
 import prisma from '../config/prismaClient.js';
-import redisClient from '../config/redisClient.js';
+import {
+  getActiveJobsWithCache,
+  invalidateJobCaches,
+  type CachedJobRecord,
+} from '../services/jobCache.service.js';
 import {
   calculateMatchScore,
+  calculateMatchScoreFromPrepared,
+  prepareStudentMatcher,
   APPLY_THRESHOLD,
   type StudentMatchInput,
   type JobMatchInput,
@@ -10,116 +53,63 @@ import {
 import { sendApplicationConfirmation } from '../services/notification.service.js';
 import { emitToUser } from '../config/socketServer.js';
 
-// =============================================================================
-// Internal Types
-// =============================================================================
-// Typed shape of a job as returned from Prisma (or deserialised from Redis).
-// Kept narrow — only fields the matching engine and response need.
-// =============================================================================
-interface JobRecord {
-  id: string;
-  title: string;
-  description: string;
-  requiredSkills: string[];
-  minCgpa: number;
-  minExperience: number;
-  isActive: boolean;
-  createdAt: string | Date;
-  recruiterId: string;
-  recruiter?: unknown;
-}
+// ============================================================================
+// TYPE DEFINITIONS
+// ============================================================================
 
+/**
+ * Shape of a job ranked and enriched with candidate application status.
+ */
 interface RankedJob {
   matchScore: number;
   hasApplied: boolean;
-  applicationStatus?: string | null;
-  conversationId?: string | null;
-  job: JobRecord;
+  applicationStatus: string | null;
+  conversationId: string | null;
+  job: CachedJobRecord;
 }
 
-// =============================================================================
-// resolveParam — narrows Express params (string | string[]) → string
-// =============================================================================
-// Express types req.params values as `string | string[]` under strict nodenext.
-// Route params are always a single string — this helper asserts that safely.
-// =============================================================================
+// ============================================================================
+// HELPER UTILITIES
+// ============================================================================
+
+/**
+ * Safely extracts a single string parameter from Express req.params.
+ */
 function resolveParam(param: string | string[] | undefined): string | undefined {
   if (Array.isArray(param)) return param[0];
   return param;
 }
 
-// =============================================================================
-// Redis helpers (same graceful-degradation pattern as job.controller.ts)
-// =============================================================================
-const JOBS_ALL_KEY = 'jobs:all';
-const JOBS_ALL_TTL = 3_600; // 1 hour
-
-async function safeRedisGet(key: string): Promise<string | null> {
-  try {
-    return await redisClient.get(key);
-  } catch {
-    console.error(`[Cache] GET "${key}" failed — falling back to DB`);
-    return null;
-  }
-}
-
-async function safeRedisSetex(key: string, ttl: number, value: string): Promise<void> {
-  try {
-    await redisClient.setex(key, ttl, value);
-  } catch {
-    console.error(`[Cache] SETEX "${key}" failed — data still returned`);
-  }
-}
-
-// =============================================================================
-// fetchActiveJobs — Cache-first job list loader
-// =============================================================================
-// Shared by both checkAndApply and getStudentMatches so we never duplicate
-// the Redis-fallback logic. Returns raw JobRecord[] suitable for the matcher.
-// =============================================================================
-async function fetchActiveJobs(): Promise<JobRecord[]> {
-  const cached = await safeRedisGet(JOBS_ALL_KEY);
-  if (cached !== null) {
-    console.log('[Cache] HIT jobs:all');
-    return JSON.parse(cached) as JobRecord[];
-  }
-
-  console.log('[Cache] MISS jobs:all — querying DB');
-  const jobs = await prisma.job.findMany({
-    where: { isActive: true },
-    orderBy: { createdAt: 'desc' },
-    include: {
-      recruiter: {
-        select: {
-          recruiterProfile: { select: { companyName: true, designation: true } },
-        },
-      },
-    },
-  });
-
-  await safeRedisSetex(JOBS_ALL_KEY, JOBS_ALL_TTL, JSON.stringify(jobs));
-  return jobs as unknown as JobRecord[];
-}
+// ============================================================================
+// 1. ELIGIBILITY EVALUATION & APPLICATION SUBMISSION
+// ============================================================================
 
 /**
- * Processes a student job application through a multi-stage validation, scoring, and notification pipeline.
- *
- * @architecture
- * 1. Preflight Validation: Asserts student profile and uploaded resume existence.
- * 2. Deterministic Scoring: Evaluates candidate skills & criteria via the in-process Jaccard matcher.
- * 3. Threshold Guard: Enforces minimum qualification bar (`APPLY_THRESHOLD = 40%`) prior to persistence.
- * 4. Idempotency & Concurrency: Relies on PostgreSQL unique compound constraint `(studentId, jobId)` 
- *    to prevent duplicate applications.
- * 5. Cache Invalidation: Asynchronously purges `jobs:all` cache to update platform applicant counts.
- * 6. Dual-Channel Alerts: Triggers transactional email notification and pushes real-time WebSocket
- *    events (`recruiter:new_applicant` and `notification:new`) to recruiter room.
- *
- * @param {Request} req - Express request with `req.params.jobId` and authenticated student context.
- * @param {Response} res - Express response with persisted application payload and match score.
+ * POST /api/eligibility/apply/:jobId
+ * Evaluates candidate qualifications and records their job application.
+ * 
+ * MULTI-STAGE PIPELINE:
+ * 1. Preflight Validation:
+ *    - Ensure student profile exists and has an uploaded resume.
+ *    - Ensure target job exists and is currently active.
+ *    - Guard against recruiter applying to their own job.
+ * 2. Algorithmic Match Scoring:
+ *    - Evaluates skills overlap, CGPA, and experience using `calculateMatchScore`.
+ * 3. Threshold Guard:
+ *    - Checks if `matchScore >= APPLY_THRESHOLD` (50%).
+ *    - If below, rejects with HTTP 400 Bad Request and explains missing criteria.
+ * 4. Idempotent Database Record:
+ *    - Inserts `Application` record with status `PENDING`.
+ *    - Catches Prisma `P2002` error if student already applied and returns HTTP 409 Conflict.
+ * 5. Cache Invalidation:
+ *    - Evicts `jobs:all` so recruiter dashboards immediately reflect the updated applicant count.
+ * 6. Dual-Channel Alerts:
+ *    - Sends transactional confirmation email via Nodemailer (non-blocking).
+ *    - Emits real-time WebSocket events (`recruiter:new_applicant` & `notification:new`) to recruiter.
  */
 export const checkAndApply = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
@@ -132,7 +122,7 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
   }
 
   try {
-    // ── Step 1: Fetch student profile ────────────────────────────────────────
+    // Step 1: Fetch student profile
     const studentProfile = await prisma.studentProfile.findUnique({
       where: { userId },
       select: {
@@ -144,8 +134,7 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
         cgpa: true,
         experienceYears: true,
         resumeUrl: true,
-        // Included for the confirmation email — no extra DB round-trip.
-        user: { select: { email: true } },
+        user: { select: { email: true } }, // Included for confirmation email
       },
     });
 
@@ -165,7 +154,7 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // ── Step 2: Fetch the target job ──────────────────────────────────────────
+    // Step 2: Fetch target job details
     const job = await prisma.job.findUnique({
       where: { id: jobId },
       select: {
@@ -189,66 +178,65 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // Prevent a student from applying to their own college placement poster
-    // (edge case: a recruiter cannot also be a student, but belt-and-suspenders)
+    // Guard: Prevent self-application
     if (job.recruiterId === userId) {
       res.status(400).json({ success: false, message: 'You cannot apply to your own job posting.' });
       return;
     }
 
-    // ── Step 3: Calculate match score (pure local — zero LLM tokens) ──────────
+    // Step 3: Calculate algorithmic match score (zero-token in-memory calculation)
     const studentInput: StudentMatchInput = {
-      parsedSkills:    studentProfile.parsedSkills,
-      cgpa:            studentProfile.cgpa,
+      parsedSkills: studentProfile.parsedSkills,
+      cgpa: studentProfile.cgpa,
       experienceYears: studentProfile.experienceYears,
     };
 
     const jobInput: JobMatchInput = {
       requiredSkills: job.requiredSkills,
-      minCgpa:        job.minCgpa,
-      minExperience:  job.minExperience,
+      minCgpa: job.minCgpa,
+      minExperience: job.minExperience,
     };
 
     const matchScore = calculateMatchScore(studentInput, jobInput);
 
     console.log(
-      `[Matcher] Student ${userId} ↔ Job ${jobId}: ${matchScore}% ` +
-      `(threshold: ${APPLY_THRESHOLD}%)`,
+      `[Matcher] Candidate ${userId} -> Job ${jobId}: ${matchScore}% (Threshold: ${APPLY_THRESHOLD}%)`
     );
 
-    // ── Step 5: Eligibility gate ──────────────────────────────────────────────
+    // Step 4: Minimum qualification threshold check
     if (matchScore < APPLY_THRESHOLD) {
       res.status(400).json({
         success: false,
-        message: `Not eligible: your match score of ${matchScore}% is below the ` +
-                 `minimum threshold of ${APPLY_THRESHOLD}% for this role.`,
+        message: `Not eligible: your match score of ${matchScore}% is below the minimum threshold of ${APPLY_THRESHOLD}% for this role.`,
         data: {
           matchScore,
-          threshold:     APPLY_THRESHOLD,
+          threshold: APPLY_THRESHOLD,
           requiredSkills: job.requiredSkills,
-          yourSkills:     studentProfile.parsedSkills,
+          yourSkills: studentProfile.parsedSkills,
         },
       });
       return;
     }
 
-    // ── Step 5: Create application record (DB enforces no duplicate applications) ──
+    // Step 5: Persist application in PostgreSQL
     let application: Awaited<ReturnType<typeof prisma.application.create>>;
     try {
       application = await prisma.application.create({
         data: {
-          studentId:  studentProfile.id,
+          studentId: studentProfile.id,
           jobId,
           matchScore: matchScore,
-          status:     'PENDING',
+          status: 'PENDING',
         },
       });
     } catch (createErr: unknown) {
+      // Prisma error code P2002 represents unique constraint violation: @@unique([studentId, jobId])
       const isUniqueViolation =
         typeof createErr === 'object' &&
         createErr !== null &&
         'code' in createErr &&
         (createErr as { code: string }).code === 'P2002';
+
       if (isUniqueViolation) {
         res.status(409).json({
           success: false,
@@ -259,45 +247,32 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
       throw createErr;
     }
 
-    // ── Step 6b: Invalidate the jobs:all cache ────────────────────────────────
-    // The Redis cache stores _count.applications at the time the cache was last
-    // built. Without this DEL, every admin/recruiter dashboard shows stale
-    // applicant counts (always 0) until the TTL naturally expires (1 hour).
-    // Fire-and-forget: cache invalidation failure must never break the apply flow.
-    void (async () => {
-      try {
-        await redisClient.del('jobs:all');
-        console.log('[Cache] DEL jobs:all — applicant count updated after new application');
-      } catch (cacheErr) {
-        console.error('[Cache] DEL jobs:all failed (non-fatal):', cacheErr);
-      }
-    })();
+    // Step 6: Synchronously evict cached jobs list to update applicant count badge cleanly
+    await invalidateJobCaches();
 
-    // ── Step 7: Send confirmation email (fire-and-forget) ────────────────────
-    // We intentionally DO NOT await this promise before sending the HTTP
-    // response.  Email delivery is non-critical infrastructure; a slow or
-    // failing SMTP server must never delay or break the student's UX.
-    //
-    // void suppresses the "floating promise" ESLint warning without blocking.
+    // Step 7: Send confirmation email (fire-and-forget: does not block HTTP response)
     void sendApplicationConfirmation(
       studentProfile.user.email,
       job.title,
-      matchScore,
+      matchScore
     );
 
-    // ── Step 8: Real-Time In-App Notification & Socket Alert for Recruiter ───
+    // Step 8: Send in-app notification & real-time WebSocket alert to the recruiter
     void (async () => {
       try {
         const studentName = `${studentProfile.firstName} ${studentProfile.lastName}`.trim() || studentProfile.user.email;
+        
         const notif = await prisma.notification.create({
           data: {
             userId: job.recruiterId,
             type: 'NEW_APPLICATION_RECEIVED',
-            title: '📥 New Candidate Applied',
+            title: 'New Candidate Applied',
             message: `${studentName} applied to "${job.title}" with a ${matchScore}% match score.`,
             linkUrl: `/recruiter/dashboard?jobId=${job.id}`,
           },
         });
+
+        // Broadcast to recruiter's private WebSocket room
         emitToUser(job.recruiterId, 'recruiter:new_applicant', {
           jobId: job.id,
           jobTitle: job.title,
@@ -308,7 +283,7 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
         });
         emitToUser(job.recruiterId, 'notification:new', notif);
       } catch (notifErr) {
-        console.error('[checkAndApply] Recruiter real-time notification failed (non-fatal):', notifErr);
+        console.error('[checkAndApply] Recruiter notification delivery failed (non-fatal):', notifErr);
       }
     })();
 
@@ -325,35 +300,38 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
     });
   } catch (error) {
     console.error('[checkAndApply] Error:', error);
-    res.status(500).json({ success: false, message: 'An error occurred while processing your application.' });
+    res.status(500).json({ 
+      success: false, 
+      message: 'An error occurred while processing your application.' 
+    });
   }
 };
 
-// =============================================================================
-// getStudentMatches
-// =============================================================================
-// GET /api/eligibility/matches
-//
-// Scores the logged-in student against EVERY active job using the local
-// matching engine — no API calls, no DB queries beyond the initial fetch.
-//
-// Performance profile (N = number of active jobs):
-//   - Redis HIT  : 1 Redis GET + N in-memory calculations → ~1–5ms total
-//   - Redis MISS : 1 Redis GET + 1 DB query + N calculations + 1 Redis SET
-//   - No external APIs called regardless of N
-//
-// Returns top 20 ranked jobs to keep response payloads lean for the UI.
-// =============================================================================
+// ============================================================================
+// 2. BULK STUDENT JOB MATCHING & RANKING
+// ============================================================================
+
+/**
+ * GET /api/eligibility/matches
+ * Evaluates the authenticated student against every active job listing in the system.
+ * 
+ * EXECUTION FLOW:
+ * 1. Fetch student's profile (skills, CGPA, experience).
+ * 2. Fetch all existing applications for this student to tag jobs with `hasApplied: true/false`.
+ * 3. Retrieve all active jobs (using Cache-Aside via Redis).
+ * 4. Run `calculateMatchScore` on each job in memory.
+ * 5. Sort matches descending by score and return the top 20 candidates.
+ */
 export const getStudentMatches = async (req: Request, res: Response): Promise<void> => {
   if (!req.user) {
-    res.status(401).json({ success: false, message: 'Unauthorized.' });
+    res.status(401).json({ success: false, message: 'Unauthorized. Please log in.' });
     return;
   }
 
   const { userId } = req.user;
 
   try {
-    // ── Step 1: Fetch student profile ─────────────────────────────────────────
+    // Step 1: Fetch student profile
     const studentProfile = await prisma.studentProfile.findUnique({
       where: { userId },
       select: {
@@ -372,11 +350,8 @@ export const getStudentMatches = async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    // ── Step 2: Fetch student's existing application jobIds (one query) ────────
-    // We fetch ALL jobIds this student has already applied to in a single DB
-    // query. Using a Set for O(1) lookups when tagging each ranked job below.
-    // This is the key fix for Bug 2: without this, the frontend initializes
-    // appliedJobs as an empty Set on every page load, losing applied state.
+    // Step 2: Fetch student's existing applications in a single query
+    // Map facilitates fast O(1) status lookup when iterating over jobs
     const applicationByJobId = new Map<string, { status: string; conversationId: string | null }>();
     try {
       const existingApplications = await prisma.application.findMany({
@@ -387,21 +362,22 @@ export const getStudentMatches = async (req: Request, res: Response): Promise<vo
           conversation: { select: { id: true } },
         },
       });
-      existingApplications.forEach((a) => {
-        applicationByJobId.set(a.jobId, {
-          status: a.status,
-          conversationId: a.conversation?.id ?? null,
+
+      for (const app of existingApplications) {
+        applicationByJobId.set(app.jobId, {
+          status: app.status,
+          conversationId: app.conversation?.id ?? null,
         });
-      });
-      console.log(`[Matcher] Student ${userId} has ${existingApplications.length} existing application(s)`);
+      }
     } catch (appError) {
       console.error('[getStudentMatches] Failed to fetch existing applications:', appError);
     }
 
-    // ── Step 3: Load active jobs (cache-first) ────────────────────────────────
-    let jobs: JobRecord[];
+    // Step 3: Load active jobs from shared cache or database
+    let jobs: CachedJobRecord[];
     try {
-      jobs = await fetchActiveJobs();
+      const result = await getActiveJobsWithCache();
+      jobs = result.jobs;
     } catch (dbError) {
       console.error('[getStudentMatches] Job fetch failed:', dbError);
       res.status(500).json({ success: false, message: 'Failed to load job listings.' });
@@ -417,36 +393,31 @@ export const getStudentMatches = async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    // ── Step 4: Score every job and tag with hasApplied ──────────────────────
-    const studentInput: StudentMatchInput = {
-      parsedSkills:    studentProfile.parsedSkills,
-      cgpa:            studentProfile.cgpa,
+    // Step 4: Score and rank each job (pre-normalize student skills once)
+    const preparedStudent = prepareStudentMatcher({
+      parsedSkills: studentProfile.parsedSkills,
+      cgpa: studentProfile.cgpa,
       experienceYears: studentProfile.experienceYears,
-    };
+    });
 
     const ranked: RankedJob[] = jobs
       .map((job) => {
         const jobInput: JobMatchInput = {
           requiredSkills: job.requiredSkills,
-          minCgpa:        job.minCgpa,
-          minExperience:  job.minExperience,
+          minCgpa: job.minCgpa,
+          minExperience: job.minExperience,
         };
         const appInfo = applicationByJobId.get(job.id);
         return {
-          matchScore: calculateMatchScore(studentInput, jobInput),
+          matchScore: calculateMatchScoreFromPrepared(preparedStudent, jobInput),
           hasApplied: !!appInfo,
           applicationStatus: appInfo?.status ?? null,
           conversationId: appInfo?.conversationId ?? null,
           job,
         };
       })
-      .sort((a, b) => b.matchScore - a.matchScore) // Descending by match score
-      .slice(0, 20); // Top 20 — keeps API response lean for the UI
-
-    console.log(
-      `[Matcher] Scored ${jobs.length} jobs for student ${userId}. ` +
-      `Top score: ${ranked[0]?.matchScore ?? 0}%`,
-    );
+      .sort((a, b) => b.matchScore - a.matchScore) // Highest match score first
+      .slice(0, 20); // Limit to top 20 for optimal frontend rendering speed
 
     res.status(200).json({
       success: true,
@@ -455,6 +426,9 @@ export const getStudentMatches = async (req: Request, res: Response): Promise<vo
     });
   } catch (error) {
     console.error('[getStudentMatches] Error:', error);
-    res.status(500).json({ success: false, message: 'An error occurred while calculating job matches.' });
+    res.status(500).json({ 
+      success: false, 
+      message: 'An error occurred while calculating job matches.' 
+    });
   }
 };

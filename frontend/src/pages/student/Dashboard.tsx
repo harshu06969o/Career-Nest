@@ -1,3 +1,42 @@
+/**
+ * @file StudentDashboard.tsx
+ * @description The Central Talent Portal for Students in CareerNest.
+ *
+ * =============================================================================
+ * TABLE OF CONTENTS & CHAPTER OVERVIEW (Like reading an interactive book):
+ * =============================================================================
+ * 1. IMPORTS & DEPENDENCIES:
+ *    - React hooks (useState, useEffect, useMemo, useCallback, useRef).
+ *    - Lucide icons for clean, professional UI cues.
+ *    - Toast notifications (react-hot-toast) for real-time user feedback.
+ *    - Axios HTTP client (`api`) & Socket.io client (`getSocket`).
+ *    - Zustand global chat store (`useChatStore`).
+ *
+ * 2. DATA MODELS & TYPES:
+ *    - `StudentProfile`: Represents academic metrics, parsed skills, and resume link.
+ *    - `MatchedJob`: Represents jobs paired with an AI match score and application status.
+ *    - `ActiveView`: The 5 dashboard tabs:
+ *      * 'dashboard'         -> Quick stats, skill mastery bar chart, top 3 job matches.
+ *      * 'matches'           -> Complete searchable/filterable job matches feed.
+ *      * 'skill-development' -> Prioritized roadmap of skills to learn based on market demand.
+ *      * 'documents'         -> Resume upload dropzone, parsed skills preview, PDF viewer.
+ *      * 'analysis'          -> Deep-dive analysis: SVG radar chart, category breakdown, timeline.
+ *
+ * 3. HELPER FUNCTIONS & ALGORITHMS:
+ *    - `FRONTEND_SKILL_ALIASES`: Normalizes synonyms (e.g. 'js' -> 'javascript').
+ *    - `analyzeSkillGap()`: Compares student skills against job requirements in O(n) time.
+ *    - `getViewableResumeUrl()`: Wraps raw Cloudinary PDF URLs in Google Docs Viewer.
+ *
+ * 4. VISUALIZATION COMPONENTS:
+ *    - `RadarChart`: Custom SVG-based polar radar chart calculating geometric coordinates.
+ *    - `JobMatchList`: Reusable list displaying job cards, match scores, and action buttons.
+ *    - `JobDetailsModal`: Slide-up modal displaying full job details and skill comparisons.
+ *
+ * 5. CORE COMPONENT STATE & LIFECYCLE:
+ *    - Dual-channel async resume sync (WebSocket events + Polling safety net).
+ * =============================================================================
+ */
+
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -8,17 +47,23 @@ import {
   Star, Clock, ExternalLink, AlertCircle, MessageSquare,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+
+// Network & state management
 import api from '../../lib/axios';
 import { getSocket } from '../../lib/socket';
-import CircularProgress from '../../components/CircularProgress';
-import ResumeAnalyzing from '../../components/ResumeAnalyzing';
-import NotificationBell, { playNotificationChime } from '../../components/NotificationBell';
 import { useChatStore } from '../../store/chatStore';
 import { cn } from '../../lib/cn';
 
+// Visual components
+import CircularProgress from '../../components/CircularProgress';
+import ResumeAnalyzing from '../../components/ResumeAnalyzing';
+import NotificationBell, { playNotificationChime } from '../../components/NotificationBell';
+
 // =============================================================================
-// Types
+// CHAPTER 1: TYPES & INTERFACES
 // =============================================================================
+
+/** Student profile information returned from GET /api/student/profile */
 interface StudentProfile {
   firstName:       string;
   lastName:        string;
@@ -29,6 +74,7 @@ interface StudentProfile {
   parsedSkills:    string[];
 }
 
+/** Job match item returned from GET /api/eligibility/matches */
 interface MatchedJob {
   matchScore: number;
   hasApplied: boolean;
@@ -49,11 +95,18 @@ interface MatchedJob {
   };
 }
 
+/** The 5 selectable views in the student portal */
 type ActiveView = 'dashboard' | 'matches' | 'skill-development' | 'documents' | 'analysis';
 
 // =============================================================================
-// Frontend Skill Alias Map — mirrors backend matcher.service.ts
+// CHAPTER 2: SKILL ALIASES & NORMALIZATION
 // =============================================================================
+
+/**
+ * Frontend Skill Alias Dictionary:
+ * Mirrors the backend dictionary (`matcher.service.ts`).
+ * Ensures variations like "react.js" and "react" map to identical normalized terms.
+ */
 const FRONTEND_SKILL_ALIASES: Record<string, string> = {
   'dsa': 'data structures and algorithms', 'data structures': 'data structures and algorithms',
   'data structure': 'data structures and algorithms', 'algorithms': 'data structures and algorithms',
@@ -76,32 +129,51 @@ const FRONTEND_SKILL_ALIASES: Record<string, string> = {
   'scikit learn': 'scikit-learn', 'tf': 'tensorflow', 'torch': 'pytorch',
 };
 
-function normalizeSkillFrontend(s: string): string {
-  const lower = s.toLowerCase().trim();
-  return FRONTEND_SKILL_ALIASES[lower] ?? lower;
+/** Converts a raw skill string to lowercase and maps known aliases */
+function normalizeSkillFrontend(skillName: string): string {
+  const clean = skillName.toLowerCase().trim();
+  return FRONTEND_SKILL_ALIASES[clean] ?? clean;
 }
 
-// Cloudinary raw resource URLs are served as application/octet-stream — the
-// browser cannot render them as PDF natively. Wrapping with Google Docs Viewer
-// forces inline PDF rendering in any browser without any server changes.
+/**
+ * Cloudinary Helper:
+ * Cloudinary raw PDF uploads have MIME type `application/octet-stream`.
+ * Browsers normally force download rather than displaying raw PDFs inline.
+ * Wrapping the URL with Google Docs Viewer allows any browser to render it in an iframe.
+ */
 function getViewableResumeUrl(url: string): string {
   if (!url) return url;
   return `https://docs.google.com/viewer?url=${encodeURIComponent(url)}&embedded=true`;
 }
 
-function analyzeSkillGap(required: string[], studentSkills: string[]) {
-  const studentNormalized = new Set(studentSkills.map(s => normalizeSkillFrontend(s)));
+/**
+ * Analyzes the gap between what a job needs and what the student knows.
+ * Returns two lists:
+ *   - `matched`: Skills the student has.
+ *   - `missing`: Skills the student needs to learn.
+ */
+function analyzeSkillGap(requiredSkills: string[], studentSkills: string[]) {
+  const studentSet = new Set(studentSkills.map(s => normalizeSkillFrontend(s)));
   const matched: string[] = [];
   const missing: string[] = [];
-  required.forEach(skill => {
-    (studentNormalized.has(normalizeSkillFrontend(skill)) ? matched : missing).push(skill);
+
+  requiredSkills.forEach(skill => {
+    const normalized = normalizeSkillFrontend(skill);
+    if (studentSet.has(normalized)) {
+      matched.push(skill);
+    } else {
+      missing.push(skill);
+    }
   });
+
   return { matched, missing };
 }
 
 // =============================================================================
-// Skill Advice Map
+// CHAPTER 3: CURATED CAREER ADVICE DICTIONARY
 // =============================================================================
+
+/** Actionable, high-impact study recommendations for missing skills */
 const SKILL_ADVICE: Record<string, string> = {
   'data structures and algorithms': 'Practice on LeetCode — start with NeetCode 150 roadmap. Target 2–3 problems/day.',
   'react': 'Build a portfolio project: todo-app → weather dashboard → e-commerce. Official docs + Scrimba React cover 90% of interviews.',
@@ -138,46 +210,111 @@ const SKILL_ADVICE: Record<string, string> = {
 };
 
 // =============================================================================
-// SVG Radar Chart
+// CHAPTER 4: SVG RADAR CHART (POLAR COORDINATE GEOMETRY)
 // =============================================================================
+
+/**
+ * RadarChart: Renders an interactive, SVG-based multi-axis spider/radar chart.
+ *
+ * Polar Coordinate Math:
+ * A circle has 2*PI radians (360 degrees).
+ * For N axes, each axis is separated by (2 * PI / N) radians.
+ * We subtract PI/2 (-90 deg) so that axis #0 points straight UP to 12 o'clock.
+ * Coordinate mapping:
+ *   X = center + (percentage * maxRadius * cos(angle))
+ *   Y = center + (percentage * maxRadius * sin(angle))
+ */
 function RadarChart({ values, size = 180 }: { values: { label: string; value: number }[]; size?: number }) {
   const center = size / 2;
-  const maxR   = center - 28;
-  const n      = values.length;
+  const maxRadius = center - 28; // Margin for axis label text
+  const totalAxes = values.length;
 
-  const toXY = (i: number, pct: number) => {
-    const angle = (i * 2 * Math.PI) / n - Math.PI / 2;
-    return { x: center + pct * maxR * Math.cos(angle), y: center + pct * maxR * Math.sin(angle) };
+  // Calculates Cartesian (x, y) coordinates from polar angle and percentage
+  const toXY = (axisIndex: number, percentage: number) => {
+    const angle = (axisIndex * 2 * Math.PI) / totalAxes - Math.PI / 2;
+    return {
+      x: center + percentage * maxRadius * Math.cos(angle),
+      y: center + percentage * maxRadius * Math.sin(angle),
+    };
   };
 
   const gridLevels = [0.25, 0.5, 0.75, 1];
   const dataPoints = values.map((v, i) => toXY(i, v.value / 100));
-  const polygon    = dataPoints.map(p => `${p.x},${p.y}`).join(' ');
+  const polygonPoints = dataPoints.map(p => `${p.x},${p.y}`).join(' ');
 
   return (
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="overflow-visible">
-      {/* Grid rings */}
+      {/* Background concentric grid polygons (25%, 50%, 75%, 100%) */}
       {gridLevels.map(level => {
-        const pts = values.map((_, i) => { const p = toXY(i, level); return `${p.x},${p.y}`; }).join(' ');
-        return <polygon key={level} points={pts} fill="none" stroke="#e2e8f0" strokeWidth="1" />;
-      })}
-      {/* Axis lines */}
-      {values.map((_, i) => {
-        const p = toXY(i, 1);
-        return <line key={i} x1={center} y1={center} x2={p.x} y2={p.y} stroke="#e2e8f0" strokeWidth="1" />;
-      })}
-      {/* Data fill */}
-      <polygon points={polygon} fill="rgba(99,102,241,0.15)" stroke="#6366f1" strokeWidth="2" className="radar-polygon" />
-      {/* Data dots */}
-      {dataPoints.map((p, i) => (
-        <circle key={i} cx={p.x} cy={p.y} r="4" fill="#6366f1" stroke="white" strokeWidth="2" className="score-glow" />
-      ))}
-      {/* Labels */}
-      {values.map((v, i) => {
-        const lp = toXY(i, 1.22);
+        const ringPoints = values.map((_, i) => {
+          const pt = toXY(i, level);
+          return `${pt.x},${pt.y}`;
+        }).join(' ');
         return (
-          <text key={i} x={lp.x} y={lp.y} textAnchor="middle" dominantBaseline="middle"
-            fontSize="9" fontWeight="600" fill="#64748b" fontFamily="Inter, sans-serif">
+          <polygon
+            key={level}
+            points={ringPoints}
+            fill="none"
+            stroke="#e2e8f0"
+            strokeWidth="1"
+          />
+        );
+      })}
+
+      {/* Axis spokes from center to 100% outer ring */}
+      {values.map((_, i) => {
+        const outerPt = toXY(i, 1);
+        return (
+          <line
+            key={i}
+            x1={center}
+            y1={center}
+            x2={outerPt.x}
+            y2={outerPt.y}
+            stroke="#e2e8f0"
+            strokeWidth="1"
+          />
+        );
+      })}
+
+      {/* Filled data polygon representing candidate capability */}
+      <polygon
+        points={polygonPoints}
+        fill="rgba(99,102,241,0.15)"
+        stroke="#6366f1"
+        strokeWidth="2"
+        className="radar-polygon"
+      />
+
+      {/* Circular markers at each vertex */}
+      {dataPoints.map((pt, i) => (
+        <circle
+          key={i}
+          cx={pt.x}
+          cy={pt.y}
+          r="4"
+          fill="#6366f1"
+          stroke="white"
+          strokeWidth="2"
+          className="score-glow"
+        />
+      ))}
+
+      {/* Axis labels positioned just outside the outer ring */}
+      {values.map((v, i) => {
+        const labelPt = toXY(i, 1.22);
+        return (
+          <text
+            key={i}
+            x={labelPt.x}
+            y={labelPt.y}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            fontSize="9"
+            fontWeight="600"
+            fill="#64748b"
+            fontFamily="Inter, sans-serif"
+          >
             {v.label}
           </text>
         );
@@ -187,29 +324,32 @@ function RadarChart({ values, size = 180 }: { values: { label: string; value: nu
 }
 
 // =============================================================================
-// StudentDashboard
+// CHAPTER 5: STUDENT DASHBOARD MAIN COMPONENT
 // =============================================================================
-export default function StudentDashboard() {
 
-  // ── State ──────────────────────────────────────────────────────────────────
-  const [profile,        setProfile]        = useState<StudentProfile | null>(null);
-  const [matches,        setMatches]        = useState<MatchedJob[]>([]);
+export default function StudentDashboard() {
+  // ── Component State ────────────────────────────────────────────────────────
+  const [profile, setProfile] = useState<StudentProfile | null>(null);
+  const [matches, setMatches] = useState<MatchedJob[]>([]);
   const [loadingProfile, setLoadingProfile] = useState(true);
   const [loadingMatches, setLoadingMatches] = useState(true);
-  const [uploading,      setUploading]      = useState(false);
-  const [isAnalyzing,    setIsAnalyzing]    = useState(false); // shows ResumeAnalyzing overlay
-  const [applying,       setApplying]       = useState<string | null>(null);
-  const [appliedJobs,    setAppliedJobs]    = useState<Set<string>>(new Set());
-  const [dragOver,       setDragOver]       = useState(false);
-  const [selectedJob,    setSelectedJob]    = useState<MatchedJob | null>(null);
-  const [activeView,     setActiveView]     = useState<ActiveView>('dashboard');
-  const [matchFilter,    setMatchFilter]    = useState<'all' | 'eligible' | 'applied'>('all');
+  const [uploading, setUploading] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false); // Controls the full-screen ResumeAnalyzing overlay
+  const [activeParseJobId, setActiveParseJobId] = useState<string | null>(null);
+  const [applying, setApplying] = useState<string | null>(null);
+  const [appliedJobs, setAppliedJobs] = useState<Set<string>>(new Set());
+  const [dragOver, setDragOver] = useState(false);
+  const [selectedJob, setSelectedJob] = useState<MatchedJob | null>(null);
+  const [activeView, setActiveView] = useState<ActiveView>('dashboard');
+  const [matchFilter, setMatchFilter] = useState<'all' | 'eligible' | 'applied'>('all');
+
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Real-time Chat state
+  // Real-time Chat drawer integration
   const openChat = useChatStore((s) => s.openChat);
   const [searchParams] = useSearchParams();
 
+  // If navigated with ?conversationId=..., auto-open the chat drawer
   useEffect(() => {
     const qConvId = searchParams.get('conversationId');
     if (qConvId) {
@@ -217,30 +357,47 @@ export default function StudentDashboard() {
     }
   }, [searchParams, openChat]);
 
+  // ── Data Fetching Methods ──────────────────────────────────────────────────
 
-  // ── Fetchers ───────────────────────────────────────────────────────────────
+  /** Fetches student profile details (CGPA, college, parsed skills, resume URL) */
   const fetchProfile = useCallback(async () => {
     try {
-      const { data } = await api.get<{ data: StudentProfile }>('/student/profile');
-      setProfile(data.data);
-    } catch { /* 404 = not yet created */ } finally { setLoadingProfile(false); }
+      const response = await api.get<{ data: StudentProfile }>('/student/profile');
+      setProfile(response.data.data);
+    } catch {
+      // 404 means the student has not yet created or uploaded a profile
+    } finally {
+      setLoadingProfile(false);
+    }
   }, []);
 
+  /** Fetches AI-matched jobs calculated against the student's profile */
   const fetchMatches = useCallback(async () => {
     setLoadingMatches(true);
     try {
-      const { data } = await api.get<{ data: MatchedJob[] }>('/eligibility/matches');
-      const fetched  = data.data ?? [];
-      setMatches(fetched);
-      setAppliedJobs(new Set(fetched.filter(m => m.hasApplied).map(m => m.job.id)));
-    } catch { /* silently fail */ } finally { setLoadingMatches(false); }
+      const response = await api.get<{ data: MatchedJob[] }>('/eligibility/matches');
+      const fetchedMatches = response.data.data ?? [];
+      setMatches(fetchedMatches);
+
+      // Track IDs of jobs where hasApplied is true
+      const appliedSet = new Set(
+        fetchedMatches.filter(m => m.hasApplied).map(m => m.job.id)
+      );
+      setAppliedJobs(appliedSet);
+    } catch {
+      // Silently fail if student profile has not yet been parsed
+    } finally {
+      setLoadingMatches(false);
+    }
   }, []);
 
-  // ── WebSocket: resume:parsed / resume:parse-failed ─────────────────────────
+  // ── Real-Time WebSockets (BullMQ Event Listeners) ───────────────────────────
   useEffect(() => {
     const socket = getSocket();
 
-    const onParsed = (data: {
+    // 1. Worker finished parsing the uploaded resume
+    const onResumeParsed = (data: {
+      jobId?:          string;
       parsedSkills:    string[];
       experienceYears: number;
       cgpa:            number;
@@ -248,111 +405,217 @@ export default function StudentDashboard() {
       resumeUrl:       string;
       skillCount:      number;
     }) => {
-      console.log('[Dashboard] Received resume:parsed via WebSocket:', data);
       setProfile(prev => prev ? {
         ...prev,
         parsedSkills:    data.parsedSkills,
-        experienceYears: data.experienceYears,
-        cgpa:            data.cgpa,
+        experienceYears: data.experienceYears > 0 ? data.experienceYears : prev.experienceYears,
+        cgpa:            data.cgpa > 0 ? data.cgpa : prev.cgpa,
         college:         data.college || prev.college,
         resumeUrl:       data.resumeUrl,
       } : prev);
+
+      // Dismiss the analyzing overlay, cancel fallback polling, and notify user
+      setActiveParseJobId(null);
       setIsAnalyzing(false);
       toast.success(`✨ AI extracted ${data.skillCount} skills from your resume!`, { duration: 5000 });
+
+      // Refresh matches and profile data
       void fetchMatches();
       void fetchProfile();
     };
 
-    const onFailed = (data: { message: string }) => {
-      console.warn('[Dashboard] Received resume:parse-failed via WebSocket:', data);
+    // 2. Worker encountered an unrecoverable or final retry failure
+    const onResumeParseFailed = (data: { jobId?: string; message: string }) => {
+      setActiveParseJobId(null);
       setIsAnalyzing(false);
       setUploading(false);
       toast.error(data.message ?? 'AI parsing failed. Please try again.');
     };
 
-    const onStatusChanged = (data: { applicationId: string; jobTitle: string; status: string; conversationId?: string }) => {
-      console.log('[Dashboard] Received application:status_changed via WebSocket:', data);
+    // 3. Recruiter updated application status (e.g. SHORTLISTED)
+    const onApplicationStatusChanged = (data: {
+      applicationId: string;
+      jobTitle: string;
+      status: string;
+      conversationId?: string;
+    }) => {
       if (data.status === 'SHORTLISTED') {
         toast.success(`🎉 Congratulations! You have been Shortlisted for "${data.jobTitle}"! Live recruiter chat is now unlocked.`, { duration: 8000 });
         playNotificationChime();
       } else if (data.status === 'REJECTED') {
         toast(`Application update: Your application for "${data.jobTitle}" has been reviewed.`, { duration: 5000 });
       }
+
       void fetchMatches();
       void fetchProfile();
     };
 
-    socket.on('resume:parsed',       onParsed);
-    socket.on('resume:parse-failed', onFailed);
-    socket.on('application:status_changed', onStatusChanged);
+    socket.on('resume:parsed', onResumeParsed);
+    socket.on('resume:parse-failed', onResumeParseFailed);
+    socket.on('application:status_changed', onApplicationStatusChanged);
 
     return () => {
-      socket.off('resume:parsed',       onParsed);
-      socket.off('resume:parse-failed', onFailed);
-      socket.off('application:status_changed', onStatusChanged);
+      socket.off('resume:parsed', onResumeParsed);
+      socket.off('resume:parse-failed', onResumeParseFailed);
+      socket.off('application:status_changed', onApplicationStatusChanged);
     };
   }, [fetchMatches, fetchProfile]);
 
-  // ── Polling Fallback during isAnalyzing ─────────────────────────────────────
-  // If the WebSocket event is missed, dropped, or blocked by a proxy,
-  // this polling safety net ensures the user NEVER gets stuck at 92%.
+  // ── Polling Fallback Safety Net ─────────────────────────────────────────────
+  // Polls the exact BullMQ job state if WebSocket delivery drops, preventing false completion
+  // when a student re-uploads a resume while previous parsedSkills already exist.
   useEffect(() => {
-    if (!isAnalyzing) return;
+    if (!isAnalyzing || !activeParseJobId) return;
 
-    let pollCount = 0;
-    const maxPolls = 8; // 8 * 3s = 24 seconds max
+    let pollAttempts = 0;
+    const maxPollAttempts = 12; // 12 attempts * 3s = 36s (covers retries)
 
-    const interval = setInterval(async () => {
-      pollCount++;
+    const intervalId = setInterval(async () => {
+      pollAttempts++;
       try {
-        const { data } = await api.get<{ data: StudentProfile }>('/student/profile');
-        if (data.data?.parsedSkills && data.data.parsedSkills.length > 0) {
-          console.log('[Dashboard Polling Fallback] Detected parsed skills in DB:', data.data.parsedSkills.length);
-          setProfile(data.data);
+        const statusRes = await api.get<{
+          data: { status: string; failedReason?: string };
+        }>(`/student/resume-status/${activeParseJobId}`);
+        const jobStatus = statusRes.data.data?.status;
+
+        if (jobStatus === 'completed') {
+          const profileRes = await api.get<{ data: StudentProfile }>('/student/profile');
+          setProfile(profileRes.data.data);
+          setActiveParseJobId(null);
           setIsAnalyzing(false);
-          toast.success(`✨ AI extracted ${data.data.parsedSkills.length} skills from your resume!`, { duration: 5000 });
+          toast.success(
+            `✨ AI extracted ${profileRes.data.data.parsedSkills.length} skills from your resume!`,
+            { duration: 5000 },
+          );
           void fetchMatches();
-          clearInterval(interval);
+          clearInterval(intervalId);
+          return;
+        }
+
+        if (jobStatus === 'failed') {
+          setActiveParseJobId(null);
+          setIsAnalyzing(false);
+          toast.error(statusRes.data.data?.failedReason ?? 'AI parsing failed. Please try again.');
+          clearInterval(intervalId);
           return;
         }
       } catch {
-        // Silently retry
+        // Silently retry next tick
       }
 
-      if (pollCount >= maxPolls) {
-        console.log('[Dashboard Polling Fallback] Max attempts reached, auto-closing overlay');
+      if (pollAttempts >= maxPollAttempts) {
+        setActiveParseJobId(null);
         setIsAnalyzing(false);
         void fetchProfile();
         void fetchMatches();
-        clearInterval(interval);
+        clearInterval(intervalId);
       }
     }, 3000);
 
-    return () => clearInterval(interval);
-  }, [isAnalyzing, fetchMatches, fetchProfile]);
+    return () => clearInterval(intervalId);
+  }, [isAnalyzing, activeParseJobId, fetchMatches, fetchProfile]);
 
-  useEffect(() => { void fetchProfile(); void fetchMatches(); }, [fetchProfile, fetchMatches]);
+  // Initial load
+  useEffect(() => {
+    void fetchProfile();
+    void fetchMatches();
+  }, [fetchProfile, fetchMatches]);
 
-  // ── Handlers ───────────────────────────────────────────────────────────────
+  // ── User Action Handlers ───────────────────────────────────────────────────
+
+  /**
+   * Direct-to-Cloudinary Signed Upload + BullMQ Async Enqueue:
+   * 1. Requests a signed upload signature from Express.
+   * 2. Streams PDF straight from browser to Cloudinary CDN (zero backend bandwidth bottleneck).
+   * 3. Sends `{ resumeUrl, publicId }` to `POST /api/student/resume`, receiving HTTP 202 in <130ms.
+   */
   const handleUpload = async (file: File) => {
-    if (file.type !== 'application/pdf') { toast.error('Please upload a PDF file.'); return; }
-    if (file.size > 5 * 1024 * 1024)    { toast.error('File size must be under 5 MB.'); return; }
-    setUploading(true);
-    const form = new FormData();
-    form.append('resume', file);
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      toast.error('Please upload a PDF file.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('File size must be under 5 MB.');
+      return;
+    }
     try {
-      // Backend now returns 202 Accepted immediately — the real work is in the background worker
-      await api.post('/student/resume', form, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const magicHeader = await file.slice(0, 5).text();
+      if (magicHeader !== '%PDF-') {
+        toast.error('Invalid PDF file signature. Please upload a genuine PDF document.');
+        return;
+      }
+    } catch {
+      toast.error('Unable to inspect selected file.');
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const sigRes = await api.get<{
+        data: {
+          apiKey: string;
+          timestamp: number;
+          signature: string;
+          folder: string;
+          publicId: string;
+          expectedPublicId?: string;
+          uploadToken: string;
+          uploadUrl: string;
+        };
+      }>('/student/resume-signature');
+
+      const sig = sigRes.data.data;
+      const cloudFormData = new FormData();
+      cloudFormData.append('file', file);
+      cloudFormData.append('api_key', sig.apiKey);
+      cloudFormData.append('timestamp', String(sig.timestamp));
+      cloudFormData.append('signature', sig.signature);
+      cloudFormData.append('folder', sig.folder);
+      cloudFormData.append('public_id', sig.publicId);
+
+      const cloudResp = await fetch(sig.uploadUrl, {
+        method: 'POST',
+        body: cloudFormData,
+      });
+
+      if (!cloudResp.ok) {
+        throw new Error('Cloudinary upload failed.');
+      }
+
+      const cloudJson = (await cloudResp.json()) as { secure_url?: string; public_id?: string };
+      if (!cloudJson.secure_url) {
+        throw new Error('Cloudinary did not return a secure file URL.');
+      }
+
+      const enqueueRes = await api.post<{
+        data: { jobId: string; status: string };
+      }>('/student/resume', {
+        publicId: cloudJson.public_id ?? sig.expectedPublicId ?? `${sig.folder}/${sig.publicId}`,
+        uploadToken: sig.uploadToken,
+      });
+
+      const { jobId, status: jobStatus } = enqueueRes.data.data;
+      setActiveParseJobId(jobId);
       setUploading(false);
-      setIsAnalyzing(true); // show the premium analyzing overlay
-      toast('📤 Resume received! AI is now analysing your skills…', { icon: '🤖', duration: 4000 });
-      // Result will arrive via socket event 'resume:parsed' — no polling needed
+
+      if (jobStatus === 'completed') {
+        void fetchProfile();
+        void fetchMatches();
+      } else {
+        setIsAnalyzing(true);
+        toast('📤 Resume received! Verifying & analyzing in background…', { icon: '🤖', duration: 4000 });
+      }
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Upload failed.');
+      const errorMsg =
+        (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message ??
+        (err as { message?: string })?.message ??
+        'Upload failed.';
+      toast.error(errorMsg);
       setUploading(false);
     }
   };
 
+  /** Applies for a job by ID */
   const handleApply = async (jobId: string, jobTitle: string) => {
     setApplying(jobId);
     try {
@@ -360,88 +623,111 @@ export default function StudentDashboard() {
       toast.success(`Successfully applied to "${jobTitle}"! 🎉`);
       setAppliedJobs(prev => new Set(prev).add(jobId));
     } catch (err: unknown) {
-      toast.error((err as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Application failed.');
-    } finally { setApplying(null); }
+      const errorMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Application failed.';
+      toast.error(errorMsg);
+    } finally {
+      setApplying(null);
+    }
   };
 
-  // ── Computed: Skill Mastery ────────────────────────────────────────────────
+  // ── Computed Statistics & Analytics ───────────────────────────────────────
+
+  /** Computes market demand percentage for the student's top skills */
   const skillMastery = useMemo(() => {
     if (!profile?.parsedSkills.length) return [];
     return profile.parsedSkills.slice(0, 7).map(skill => {
       const normalized = normalizeSkillFrontend(skill);
-      const demandCount = matches.filter(m => m.job.requiredSkills.some(s => normalizeSkillFrontend(s) === normalized)).length;
+      const demandCount = matches.filter(m =>
+        m.job.requiredSkills.some(s => normalizeSkillFrontend(s) === normalized)
+      ).length;
       const pct = matches.length > 0 ? Math.max(8, Math.round((demandCount / matches.length) * 100)) : 70;
       return { skill, pct };
     }).sort((a, b) => b.pct - a.pct);
   }, [profile, matches]);
 
-  // ── Computed: Skill Development data ──────────────────────────────────────
+  /** Computes which skills the student is missing across all active job postings */
   const skillDevData = useMemo(() => {
-    if (!profile || !matches.length) return { missing: [], have: [] };
-    const missingFreq: Record<string, number> = {};
-    matches.forEach(m => {
-      analyzeSkillGap(m.job.requiredSkills, profile.parsedSkills).missing.forEach(s => {
-        const k = s.toLowerCase();
-        missingFreq[k] = (missingFreq[k] ?? 0) + 1;
+    if (!profile || !matches.length) return { missing: [] };
+    const missingFrequency: Record<string, number> = {};
+
+    matches.forEach(match => {
+      const { missing } = analyzeSkillGap(match.job.requiredSkills, profile.parsedSkills);
+      missing.forEach(skill => {
+        const key = skill.toLowerCase();
+        missingFrequency[key] = (missingFrequency[key] ?? 0) + 1;
       });
     });
-    const missing = Object.entries(missingFreq)
+
+    const missingList = Object.entries(missingFrequency)
       .map(([skill, count]) => ({
-        skill, count,
+        skill,
+        count,
         jobsPct: Math.round((count / matches.length) * 100),
         advice: SKILL_ADVICE[skill] ?? `Build a hands-on project demonstrating ${skill} and document it on GitHub.`,
       }))
       .sort((a, b) => b.count - a.count);
-    return { missing };
+
+    return { missing: missingList };
   }, [profile, matches]);
 
-  // ── Computed: Analysis data ────────────────────────────────────────────────
+  /** In-depth multi-metric profile score breakdown */
   const analysisData = useMemo(() => {
     if (!profile) return null;
-    const totalRequired = matches.reduce((s, m) => s + m.job.requiredSkills.length, 0);
-    const totalMatched  = matches.reduce((s, m) => s + analyzeSkillGap(m.job.requiredSkills, profile.parsedSkills).matched.length, 0);
+
+    const totalRequired = matches.reduce((sum, m) => sum + m.job.requiredSkills.length, 0);
+    const totalMatched = matches.reduce((sum, m) => sum + analyzeSkillGap(m.job.requiredSkills, profile.parsedSkills).matched.length, 0);
     const skillMatchPct = totalRequired > 0 ? Math.round((totalMatched / totalRequired) * 100) : 0;
-    const cgpaPct       = Math.min(100, Math.round((profile.cgpa / 10) * 100));
-    const maxExpReq     = matches.length > 0 ? Math.max(...matches.map(m => m.job.minExperience)) : 1;
-    const expPct        = maxExpReq > 0 ? Math.min(100, Math.round(((profile.experienceYears + 0.5) / Math.max(maxExpReq, 1)) * 100)) : 75;
-    const appliedCount  = appliedJobs.size;
-    const topScore      = matches[0]?.matchScore ?? 0;
-    const overallScore  = Math.round((skillMatchPct * 0.5) + (cgpaPct * 0.3) + (expPct * 0.2));
+    const cgpaPct = Math.min(100, Math.round((profile.cgpa / 10) * 100));
+    const maxExpReq = matches.length > 0 ? Math.max(...matches.map(m => m.job.minExperience)) : 1;
+    const expPct = maxExpReq > 0 ? Math.min(100, Math.round(((profile.experienceYears + 0.5) / Math.max(maxExpReq, 1)) * 100)) : 75;
+    const appliedCount = appliedJobs.size;
+    const topScore = matches[0]?.matchScore ?? 0;
+    const overallScore = Math.round((skillMatchPct * 0.5) + (cgpaPct * 0.3) + (expPct * 0.2));
 
-    const rec = overallScore >= 75
-      ? 'Excellent profile. You are highly competitive for most available roles. Apply confidently.'
-      : overallScore >= 55
-      ? 'Strong profile. Focus on 2–3 missing skills to unlock significantly more opportunities.'
-      : overallScore >= 35
-      ? 'Developing profile. Prioritize building the top missing skills shown in Skill Development.'
-      : 'Early stage. Upload an updated resume with more technical skills to improve match rate.';
+    let recommendation = 'Early stage. Upload an updated resume with more technical skills to improve match rate.';
+    if (overallScore >= 75) {
+      recommendation = 'Excellent profile. You are highly competitive for most available roles. Apply confidently.';
+    } else if (overallScore >= 55) {
+      recommendation = 'Strong profile. Focus on 2–3 missing skills to unlock significantly more opportunities.';
+    } else if (overallScore >= 35) {
+      recommendation = 'Developing profile. Prioritize building the top missing skills shown in Skill Development.';
+    }
 
-    return { skillMatchPct, cgpaPct, expPct, appliedCount, topScore, overallScore, recommendation: rec,
-      appliedJobs: matches.filter(m => appliedJobs.has(m.job.id)) };
+    return {
+      skillMatchPct,
+      cgpaPct,
+      expPct,
+      appliedCount,
+      topScore,
+      overallScore,
+      recommendation,
+      appliedJobs: matches.filter(m => appliedJobs.has(m.job.id)),
+    };
   }, [profile, matches, appliedJobs]);
 
-  const displayName   = profile ? `${profile.firstName}${profile.lastName ? ' ' + profile.lastName : ''}`.trim() : 'Student';
+  const displayName = profile ? `${profile.firstName}${profile.lastName ? ' ' + profile.lastName : ''}`.trim() : 'Student';
   const eligibleCount = matches.filter(m => m.matchScore >= 50).length;
 
+  // Filtered job matches based on active tab ('all', 'eligible', 'applied')
   const filteredMatches = useMemo(() => {
     if (matchFilter === 'eligible') return matches.filter(m => m.matchScore >= 50);
     if (matchFilter === 'applied')  return matches.filter(m => appliedJobs.has(m.job.id));
     return matches;
   }, [matches, matchFilter, appliedJobs]);
 
-  // ── Sidebar nav config ─────────────────────────────────────────────────────
+  // Sidebar navigation configuration
   const navItems: { view: ActiveView; icon: React.ReactNode; label: string }[] = [
-    { view: 'dashboard',        icon: <LayoutDashboard size={15} />, label: 'Dashboard'         },
-    { view: 'matches',          icon: <Briefcase size={15} />,       label: 'Job Matches'        },
-    { view: 'skill-development',icon: <Target size={15} />,          label: 'Skill Development'  },
-    { view: 'documents',        icon: <FileText size={15} />,        label: 'Documents'          },
-    { view: 'analysis',         icon: <BarChart2 size={15} />,       label: 'My Analysis'        },
+    { view: 'dashboard',         icon: <LayoutDashboard size={15} />, label: 'Dashboard'        },
+    { view: 'matches',           icon: <Briefcase size={15} />,       label: 'Job Matches'       },
+    { view: 'skill-development', icon: <Target size={15} />,          label: 'Skill Development' },
+    { view: 'documents',         icon: <FileText size={15} />,        label: 'Documents'         },
+    { view: 'analysis',          icon: <BarChart2 size={15} />,       label: 'My Analysis'       },
   ];
 
   return (
     <div className="flex gap-6 items-start w-full">
 
-      {/* AI Analyzing overlay — shown while BullMQ worker processes the resume */}
+      {/* AI Analyzing Overlay (shown while BullMQ worker parses the PDF) */}
       {isAnalyzing && (
         <ResumeAnalyzing
           onComplete={() => {
@@ -458,18 +744,18 @@ export default function StudentDashboard() {
       )}
 
       {/* ══════════════════════════════════════════════════════════════════════
-          LEFT SIDEBAR
+          LEFT SIDEBAR: Student Profile Summary & Navigation
       ══════════════════════════════════════════════════════════════════════ */}
       <aside className="w-56 shrink-0 hidden lg:flex flex-col gap-3 sticky top-24 self-start animate-slide-in-left">
 
-        {/* Profile card */}
+        {/* Profile Card */}
         <div className="enterprise-card p-5 flex flex-col items-center text-center gap-3">
-          <div className="w-14 h-14 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600
-                          flex items-center justify-center shadow-md ring-4 ring-indigo-100">
+          <div className="w-14 h-14 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-md ring-4 ring-indigo-100">
             <span className="text-white font-black text-xl">
               {profile?.firstName?.[0]?.toUpperCase() ?? '?'}
             </span>
           </div>
+
           {loadingProfile ? (
             <div className="space-y-2 w-full">
               <div className="skeleton h-3.5 w-24 mx-auto" />
@@ -500,7 +786,7 @@ export default function StudentDashboard() {
           )}
         </div>
 
-        {/* Nav */}
+        {/* Sidebar Nav Buttons */}
         <div className="enterprise-card p-2 flex flex-col gap-0.5">
           <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest px-3 py-1.5">Navigation</p>
           {navItems.map(({ view, icon, label }) => (
@@ -520,36 +806,46 @@ export default function StudentDashboard() {
           ))}
         </div>
 
-        {/* Upload CTA */}
+        {/* Resume Upload CTA Button */}
         <button
           onClick={() => { setActiveView('documents'); fileRef.current?.click(); }}
           disabled={uploading}
-          className="flex items-center justify-center gap-2 w-full px-4 py-2.5 bg-indigo-600 text-white
-                     text-sm font-bold rounded-xl hover:bg-indigo-700 active:scale-[0.97] transition-all
-                     shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+          className="flex items-center justify-center gap-2 w-full px-4 py-2.5 bg-indigo-600 text-white text-sm font-bold rounded-xl hover:bg-indigo-700 active:scale-[0.97] transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {uploading ? <Loader2 size={14} className="animate-spin" /> : <UploadCloud size={14} />}
           {uploading ? 'Parsing…' : profile?.resumeUrl ? 'Update Resume' : 'Upload Resume'}
         </button>
 
-        <input ref={fileRef} type="file" accept="application/pdf" className="hidden"
-          onChange={e => { const f = e.target.files?.[0]; if (f) void handleUpload(f); e.target.value = ''; }} />
+        {/* Hidden file input */}
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/pdf"
+          className="hidden"
+          onChange={e => {
+            const chosenFile = e.target.files?.[0];
+            if (chosenFile) void handleUpload(chosenFile);
+            e.target.value = '';
+          }}
+        />
       </aside>
 
       {/* ══════════════════════════════════════════════════════════════════════
-          MAIN CONTENT — view switcher
+          MAIN CONTENT AREA (View Switcher)
       ══════════════════════════════════════════════════════════════════════ */}
       <main className="flex-1 min-w-0">
 
-        {/* ─── VIEW: DASHBOARD ─────────────────────────────────────────────── */}
+        {/* ─── CHAPTER 5.1: VIEW 'dashboard' ───────────────────────────────── */}
         {activeView === 'dashboard' && (
           <div className="space-y-5 animate-view-enter">
-            {/* Header */}
+            {/* Top Header */}
             <div className="section-header">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <div>
                   <h1 className="text-2xl font-black text-slate-900">Student Talent Hub</h1>
-                  <p className="text-slate-500 mt-0.5 text-sm">Welcome back, <span className="font-semibold text-slate-700">{displayName}</span></p>
+                  <p className="text-slate-500 mt-0.5 text-sm">
+                    Welcome back, <span className="font-semibold text-slate-700">{displayName}</span>
+                  </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -567,35 +863,46 @@ export default function StudentDashboard() {
                       <span className="text-xs font-semibold text-emerald-700">Profile Active</span>
                     </div>
                   )}
-                  <button onClick={() => void fetchMatches()} disabled={loadingMatches}
-                    className="p-2 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors">
+                  <button
+                    onClick={() => void fetchMatches()}
+                    disabled={loadingMatches}
+                    className="p-2 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                  >
                     <RefreshCw size={15} className={loadingMatches ? 'animate-spin' : ''} />
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Stats */}
+            {/* Quick Summary Metric Cards */}
             <div className="grid grid-cols-3 gap-4">
-              {loadingProfile ? Array.from({ length: 3 }).map((_, i) => (
-                <div key={i} className="stat-card"><div className="skeleton h-3.5 w-20 mb-4" /><div className="skeleton h-8 w-14 mb-1" /><div className="skeleton h-3 w-24" /></div>
-              )) : [
-                { label: 'Skills Parsed', value: profile?.parsedSkills.length ?? 0, sub: 'from your resume', icon: <Zap size={18} className="text-indigo-600" />, bg: 'bg-indigo-50' },
-                { label: 'Job Matches',   value: matches.length,  sub: `${eligibleCount} eligible`, icon: <Trophy size={18} className="text-emerald-600" />, bg: 'bg-emerald-50' },
-                { label: 'Top Score',     value: matches[0] ? `${matches[0].matchScore}%` : '—', sub: 'best AI match', icon: <TrendingUp size={18} className="text-violet-600" />, bg: 'bg-violet-50' },
-              ].map(({ label, value, sub, icon, bg }, i) => (
-                <div key={label} className={cn('stat-card animate-view-enter', i === 0 && 'stagger-1', i === 1 && 'stagger-2', i === 2 && 'stagger-3')}>
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">{label}</span>
-                    <div className={cn('p-2 rounded-lg', bg)}>{icon}</div>
+              {loadingProfile ? (
+                Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="stat-card">
+                    <div className="skeleton h-3.5 w-20 mb-4" />
+                    <div className="skeleton h-8 w-14 mb-1" />
+                    <div className="skeleton h-3 w-24" />
                   </div>
-                  <p className="text-3xl font-black text-slate-900 mb-0.5 animate-count">{value}</p>
-                  <p className="text-xs text-slate-400 font-medium">{sub}</p>
-                </div>
-              ))}
+                ))
+              ) : (
+                [
+                  { label: 'Skills Parsed', value: profile?.parsedSkills.length ?? 0, sub: 'from your resume', icon: <Zap size={18} className="text-indigo-600" />, bg: 'bg-indigo-50' },
+                  { label: 'Job Matches',   value: matches.length,  sub: `${eligibleCount} eligible`, icon: <Trophy size={18} className="text-emerald-600" />, bg: 'bg-emerald-50' },
+                  { label: 'Top Score',     value: matches[0] ? `${matches[0].matchScore}%` : '—', sub: 'best AI match', icon: <TrendingUp size={18} className="text-violet-600" />, bg: 'bg-violet-50' },
+                ].map(({ label, value, sub, icon, bg }, i) => (
+                  <div key={label} className={cn('stat-card animate-view-enter', i === 0 && 'stagger-1', i === 1 && 'stagger-2', i === 2 && 'stagger-3')}>
+                    <div className="flex items-center justify-between mb-3">
+                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">{label}</span>
+                      <div className={cn('p-2 rounded-lg', bg)}>{icon}</div>
+                    </div>
+                    <p className="text-3xl font-black text-slate-900 mb-0.5 animate-count">{value}</p>
+                    <p className="text-xs text-slate-400 font-medium">{sub}</p>
+                  </div>
+                ))
+              )}
             </div>
 
-            {/* Profile overview + Skill mastery */}
+            {/* Profile Overview & Skill Mastery Breakdown */}
             {profile && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div className="enterprise-card p-5 animate-view-enter stagger-2">
@@ -620,18 +927,22 @@ export default function StudentDashboard() {
                   </div>
                   {profile.parsedSkills.length > 0 && (
                     <div>
-                      <p className="text-[10px] text-slate-400 uppercase tracking-widest mb-2 font-bold flex items-center gap-1"><Zap size={10} className="text-indigo-400" />Parsed Skills</p>
+                      <p className="text-[10px] text-slate-400 uppercase tracking-widest mb-2 font-bold flex items-center gap-1">
+                        <Zap size={10} className="text-indigo-400" />Parsed Skills
+                      </p>
                       <div className="flex flex-wrap gap-1">
                         {profile.parsedSkills.slice(0, 12).map(skill => (
                           <span key={skill} className="px-2 py-0.5 bg-indigo-50 border border-indigo-100 text-indigo-700 text-[11px] font-semibold rounded-md">{skill}</span>
                         ))}
-                        {profile.parsedSkills.length > 12 && <span className="text-xs text-slate-400 font-medium self-center">+{profile.parsedSkills.length - 12} more</span>}
+                        {profile.parsedSkills.length > 12 && (
+                          <span className="text-xs text-slate-400 font-medium self-center">+{profile.parsedSkills.length - 12} more</span>
+                        )}
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Skill Mastery */}
+                {/* Skill Demand vs Coverage Chart */}
                 <div className="enterprise-card p-5 animate-view-enter stagger-3">
                   <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1 flex items-center gap-1.5">
                     <BarChart2 size={13} className="text-indigo-400" />Skill Mastery
@@ -639,7 +950,8 @@ export default function StudentDashboard() {
                   <p className="text-[10px] text-slate-400 mb-4">% of available jobs requiring each skill</p>
                   {skillMastery.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-28 text-center">
-                      <UploadCloud size={28} className="text-slate-300 mb-2" /><p className="text-sm text-slate-400">Upload resume to see skill demand</p>
+                      <UploadCloud size={28} className="text-slate-300 mb-2" />
+                      <p className="text-sm text-slate-400">Upload resume to see skill demand</p>
                     </div>
                   ) : (
                     <div className="space-y-3">
@@ -650,8 +962,15 @@ export default function StudentDashboard() {
                             <span className="text-xs font-bold text-indigo-600 ml-2">{pct}%</span>
                           </div>
                           <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                            <div className={cn('h-full rounded-full skill-bar-fill', pct >= 70 ? 'bg-gradient-to-r from-indigo-500 to-violet-500' : pct >= 40 ? 'bg-gradient-to-r from-emerald-500 to-teal-500' : 'bg-gradient-to-r from-amber-400 to-orange-400')}
-                              style={{ width: `${pct}%` }} />
+                            <div
+                              className={cn(
+                                'h-full rounded-full skill-bar-fill',
+                                pct >= 70 ? 'bg-gradient-to-r from-indigo-500 to-violet-500'
+                                : pct >= 40 ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                                : 'bg-gradient-to-r from-amber-400 to-orange-400'
+                              )}
+                              style={{ width: `${pct}%` }}
+                            />
                           </div>
                         </div>
                       ))}
@@ -661,7 +980,7 @@ export default function StudentDashboard() {
               </div>
             )}
 
-            {/* Quick match preview */}
+            {/* Quick Match Feed (Top 3 Jobs Preview) */}
             <div className="enterprise-card p-6 animate-view-enter stagger-4">
               <div className="flex items-center justify-between mb-5">
                 <h2 className="text-sm font-bold text-slate-700 flex items-center gap-2">
@@ -689,7 +1008,7 @@ export default function StudentDashboard() {
           </div>
         )}
 
-        {/* ─── VIEW: JOB MATCHES ───────────────────────────────────────────── */}
+        {/* ─── CHAPTER 5.2: VIEW 'matches' ─────────────────────────────────── */}
         {activeView === 'matches' && (
           <div className="space-y-5 animate-view-enter">
             <div className="section-header">
@@ -698,24 +1017,33 @@ export default function StudentDashboard() {
                   <h1 className="text-2xl font-black text-slate-900">Job Matches</h1>
                   <p className="text-slate-500 mt-0.5 text-sm">AI-ranked roles based on your skills, CGPA and experience</p>
                 </div>
-                <button onClick={() => void fetchMatches()} disabled={loadingMatches}
-                  className="p-2 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors">
+                <button
+                  onClick={() => void fetchMatches()}
+                  disabled={loadingMatches}
+                  className="p-2 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                >
                   <RefreshCw size={15} className={loadingMatches ? 'animate-spin' : ''} />
                 </button>
               </div>
             </div>
 
-            {/* Filter tabs */}
+            {/* Filter Tabs: All, Eligible (>= 50%), Applied */}
             <div className="flex items-center gap-2 p-1 bg-slate-100 rounded-xl w-fit border border-slate-200">
               {([['all', 'All'], ['eligible', `Eligible (${eligibleCount})`], ['applied', `Applied (${appliedJobs.size})`]] as const).map(([key, label]) => (
-                <button key={key} onClick={() => setMatchFilter(key)}
-                  className={cn('px-4 py-2 rounded-lg text-xs font-bold transition-all duration-200',
-                    matchFilter === key ? 'bg-white text-indigo-700 shadow-sm border border-indigo-100' : 'text-slate-500 hover:text-slate-700')}>
+                <button
+                  key={key}
+                  onClick={() => setMatchFilter(key)}
+                  className={cn(
+                    'px-4 py-2 rounded-lg text-xs font-bold transition-all duration-200',
+                    matchFilter === key ? 'bg-white text-indigo-700 shadow-sm border border-indigo-100' : 'text-slate-500 hover:text-slate-700'
+                  )}
+                >
                   {label}
                 </button>
               ))}
             </div>
 
+            {/* Complete Job Matches Feed */}
             <JobMatchList
               matches={filteredMatches}
               profile={profile}
@@ -730,7 +1058,7 @@ export default function StudentDashboard() {
           </div>
         )}
 
-        {/* ─── VIEW: SKILL DEVELOPMENT ─────────────────────────────────────── */}
+        {/* ─── CHAPTER 5.3: VIEW 'skill-development' ───────────────────────── */}
         {activeView === 'skill-development' && (
           <div className="space-y-5 animate-view-enter">
             <div className="section-header">
@@ -761,7 +1089,7 @@ export default function StudentDashboard() {
               </div>
             ) : (
               <>
-                {/* Summary stats */}
+                {/* Summary Metrics */}
                 <div className="grid grid-cols-3 gap-4">
                   {[
                     { label: 'Skills to Build', value: skillDevData.missing.length, icon: <Target size={18} className="text-red-500" />, bg: 'bg-red-50' },
@@ -778,7 +1106,7 @@ export default function StudentDashboard() {
                   ))}
                 </div>
 
-                {/* Missing skills list */}
+                {/* Ranked Missing Skills List */}
                 <div className="enterprise-card p-6">
                   <h2 className="text-sm font-bold text-slate-700 flex items-center gap-2 mb-5">
                     <Lightbulb size={15} className="text-amber-500" />
@@ -786,11 +1114,19 @@ export default function StudentDashboard() {
                   </h2>
                   <div className="space-y-4">
                     {skillDevData.missing.map(({ skill, jobsPct, advice }, i) => (
-                      <div key={skill} className={cn('border border-slate-200 rounded-xl p-5 hover:border-indigo-200 hover:shadow-card transition-all duration-200 animate-view-enter', `stagger-${Math.min(i + 1, 6)}`)}>
+                      <div
+                        key={skill}
+                        className={cn(
+                          'border border-slate-200 rounded-xl p-5 hover:border-indigo-200 hover:shadow-card transition-all duration-200 animate-view-enter',
+                          `stagger-${Math.min(i + 1, 6)}`
+                        )}
+                      >
                         <div className="flex items-start justify-between gap-4 mb-3">
                           <div className="flex items-center gap-3">
-                            <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center text-xs font-black text-white',
-                              i === 0 ? 'bg-red-500' : i === 1 ? 'bg-orange-500' : i <= 4 ? 'bg-amber-500' : 'bg-slate-400')}>
+                            <div className={cn(
+                              'w-8 h-8 rounded-lg flex items-center justify-center text-xs font-black text-white',
+                              i === 0 ? 'bg-red-500' : i === 1 ? 'bg-orange-500' : i <= 4 ? 'bg-amber-500' : 'bg-slate-400'
+                            )}>
                               #{i + 1}
                             </div>
                             <div>
@@ -804,16 +1140,20 @@ export default function StudentDashboard() {
                           </div>
                         </div>
 
-                        {/* Demand bar */}
+                        {/* Demand Bar */}
                         <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden mb-3">
-                          <div className={cn('h-full rounded-full skill-bar-fill',
-                            jobsPct >= 70 ? 'bg-gradient-to-r from-red-500 to-red-400'
-                            : jobsPct >= 40 ? 'bg-gradient-to-r from-orange-400 to-amber-400'
-                            : 'bg-gradient-to-r from-slate-400 to-slate-300')}
-                            style={{ width: `${jobsPct}%` }} />
+                          <div
+                            className={cn(
+                              'h-full rounded-full skill-bar-fill',
+                              jobsPct >= 70 ? 'bg-gradient-to-r from-red-500 to-red-400'
+                              : jobsPct >= 40 ? 'bg-gradient-to-r from-orange-400 to-amber-400'
+                              : 'bg-gradient-to-r from-slate-400 to-slate-300'
+                            )}
+                            style={{ width: `${jobsPct}%` }}
+                          />
                         </div>
 
-                        {/* Advice */}
+                        {/* Practical Action Advice */}
                         <div className="bg-slate-50 border border-slate-100 rounded-xl p-3 flex items-start gap-2">
                           <Lightbulb size={13} className="text-amber-500 mt-0.5 flex-shrink-0" />
                           <p className="text-xs text-slate-600 leading-relaxed">{advice}</p>
@@ -823,7 +1163,7 @@ export default function StudentDashboard() {
                   </div>
                 </div>
 
-                {/* Existing skills */}
+                {/* Existing Skills Badge List */}
                 {profile.parsedSkills.length > 0 && (
                   <div className="enterprise-card p-5">
                     <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-1.5">
@@ -841,7 +1181,7 @@ export default function StudentDashboard() {
           </div>
         )}
 
-        {/* ─── VIEW: DOCUMENTS ─────────────────────────────────────────────── */}
+        {/* ─── CHAPTER 5.4: VIEW 'documents' ───────────────────────────────── */}
         {activeView === 'documents' && (
           <div className="space-y-5 animate-view-enter">
             <div className="section-header">
@@ -849,7 +1189,7 @@ export default function StudentDashboard() {
               <p className="text-slate-500 mt-0.5 text-sm">Manage your resume — the AI parses it on every upload</p>
             </div>
 
-            {/* Status card */}
+            {/* Current Resume Status Card */}
             {profile?.resumeUrl && (
               <div className="enterprise-card p-5 border-emerald-200 bg-emerald-50 animate-view-enter">
                 <div className="flex items-start justify-between gap-4">
@@ -864,16 +1204,19 @@ export default function StudentDashboard() {
                       </p>
                     </div>
                   </div>
-                  <a href={getViewableResumeUrl(profile.resumeUrl)} target="_blank" rel="noopener noreferrer"
-                    className="flex items-center gap-1.5 px-4 py-2 bg-white border border-emerald-200 text-emerald-700
-                               text-xs font-bold rounded-xl hover:bg-emerald-100 transition-colors flex-shrink-0">
+                  <a
+                    href={getViewableResumeUrl(profile.resumeUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-1.5 px-4 py-2 bg-white border border-emerald-200 text-emerald-700 text-xs font-bold rounded-xl hover:bg-emerald-100 transition-colors flex-shrink-0"
+                  >
                     <ExternalLink size={13} />View Resume
                   </a>
                 </div>
               </div>
             )}
 
-            {/* Upload dropzone */}
+            {/* Interactive Drag & Drop Upload Zone */}
             <div className="enterprise-card p-6 animate-view-enter stagger-2">
               <h2 className="text-sm font-bold text-slate-700 flex items-center gap-2 mb-4">
                 <UploadCloud size={15} className="text-indigo-500" />
@@ -883,7 +1226,12 @@ export default function StudentDashboard() {
                 onClick={() => !uploading && fileRef.current?.click()}
                 onDragOver={e => { e.preventDefault(); setDragOver(true); }}
                 onDragLeave={() => setDragOver(false)}
-                onDrop={e => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files[0]; if (f) void handleUpload(f); }}
+                onDrop={e => {
+                  e.preventDefault();
+                  setDragOver(false);
+                  const droppedFile = e.dataTransfer.files[0];
+                  if (droppedFile) void handleUpload(droppedFile);
+                }}
                 className={cn(
                   'border-2 border-dashed rounded-2xl p-14 flex flex-col items-center gap-4 cursor-pointer transition-all duration-300',
                   uploading ? 'border-indigo-300 bg-indigo-50/50 cursor-not-allowed'
@@ -923,7 +1271,7 @@ export default function StudentDashboard() {
               </div>
             </div>
 
-            {/* Parsed skills summary */}
+            {/* Parsed Skills Summary Badge View */}
             {profile?.parsedSkills && profile.parsedSkills.length > 0 && (
               <div className="enterprise-card p-5 animate-view-enter stagger-3">
                 <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-1.5">
@@ -937,7 +1285,7 @@ export default function StudentDashboard() {
               </div>
             )}
 
-            {/* Tip */}
+            {/* Tips for ATS and AI Parser Optimization */}
             <div className="enterprise-card p-4 border-amber-200 bg-amber-50 animate-view-enter stagger-4">
               <div className="flex items-start gap-3">
                 <AlertCircle size={16} className="text-amber-600 mt-0.5 flex-shrink-0" />
@@ -952,7 +1300,7 @@ export default function StudentDashboard() {
           </div>
         )}
 
-        {/* ─── VIEW: ANALYSIS ──────────────────────────────────────────────── */}
+        {/* ─── CHAPTER 5.5: VIEW 'analysis' ─────────────────────────────────── */}
         {activeView === 'analysis' && (
           <div className="space-y-5 animate-view-enter">
             <div className="section-header">
@@ -969,10 +1317,10 @@ export default function StudentDashboard() {
               </div>
             ) : (
               <>
-                {/* Top hero: score + recommendation */}
+                {/* Top Section: Overall Score + Radar Chart + Metric Cards */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
 
-                  {/* Overall score card */}
+                  {/* 1. Overall Score Circular Gauge */}
                   <div className="enterprise-card p-6 flex flex-col items-center text-center gap-4 animate-view-enter stagger-1">
                     <div className="relative">
                       <CircularProgress score={analysisData.overallScore} size={110} stroke={9} />
@@ -987,9 +1335,9 @@ export default function StudentDashboard() {
                     </div>
                     <div className="w-full text-left space-y-2 pt-3 border-t border-slate-100">
                       {[
-                        { label: 'Skills Match',  value: analysisData.skillMatchPct },
-                        { label: 'CGPA Score',    value: analysisData.cgpaPct },
-                        { label: 'Experience',    value: analysisData.expPct },
+                        { label: 'Skills Match', value: analysisData.skillMatchPct },
+                        { label: 'CGPA Score',   value: analysisData.cgpaPct },
+                        { label: 'Experience',   value: analysisData.expPct },
                       ].map(({ label, value }) => (
                         <div key={label}>
                           <div className="flex justify-between text-xs mb-0.5">
@@ -1004,27 +1352,27 @@ export default function StudentDashboard() {
                     </div>
                   </div>
 
-                  {/* Radar chart */}
+                  {/* 2. SVG Polar Radar Chart */}
                   <div className="enterprise-card p-6 flex flex-col items-center gap-4 animate-view-enter stagger-2">
                     <p className="text-xs font-bold text-slate-400 uppercase tracking-widest self-start">Skill Radar</p>
                     <RadarChart size={190} values={[
-                      { label: 'Skills',      value: analysisData.skillMatchPct },
-                      { label: 'CGPA',        value: analysisData.cgpaPct },
-                      { label: 'Experience',  value: analysisData.expPct },
-                      { label: 'Applications',value: Math.min(100, analysisData.appliedCount * 20) },
+                      { label: 'Skills',       value: analysisData.skillMatchPct },
+                      { label: 'CGPA',         value: analysisData.cgpaPct },
+                      { label: 'Experience',   value: analysisData.expPct },
+                      { label: 'Applications', value: Math.min(100, analysisData.appliedCount * 20) },
                     ]} />
                     <p className="text-[10px] text-slate-400 text-center leading-relaxed">
                       Radar shows your strength across 4 dimensions relative to job requirements
                     </p>
                   </div>
 
-                  {/* Quick stats */}
+                  {/* 3. Quick Stats Column */}
                   <div className="flex flex-col gap-3 animate-view-enter stagger-3">
                     {[
-                      { label: 'Top Match Score',   value: `${analysisData.topScore}%`, icon: <Trophy size={16} className="text-indigo-600" />,   bg: 'bg-indigo-50' },
-                      { label: 'Jobs Applied',       value: analysisData.appliedCount,   icon: <CheckCircle size={16} className="text-emerald-600" />, bg: 'bg-emerald-50' },
-                      { label: 'Skills Parsed',      value: profile.parsedSkills.length,  icon: <Zap size={16} className="text-violet-600" />,       bg: 'bg-violet-50' },
-                      { label: 'Skills to Build',    value: skillDevData.missing.length,   icon: <Target size={16} className="text-amber-600" />,      bg: 'bg-amber-50' },
+                      { label: 'Top Match Score', value: `${analysisData.topScore}%`,        icon: <Trophy size={16} className="text-indigo-600" />,   bg: 'bg-indigo-50' },
+                      { label: 'Jobs Applied',    value: analysisData.appliedCount,          icon: <CheckCircle size={16} className="text-emerald-600" />, bg: 'bg-emerald-50' },
+                      { label: 'Skills Parsed',   value: profile.parsedSkills.length,        icon: <Zap size={16} className="text-violet-600" />,       bg: 'bg-violet-50' },
+                      { label: 'Skills to Build', value: skillDevData.missing.length,        icon: <Target size={16} className="text-amber-600" />,      bg: 'bg-amber-50' },
                     ].map(({ label, value, icon, bg }) => (
                       <div key={label} className="enterprise-card p-4 flex items-center gap-4">
                         <div className={cn('p-2.5 rounded-xl flex-shrink-0', bg)}>{icon}</div>
@@ -1037,7 +1385,7 @@ export default function StudentDashboard() {
                   </div>
                 </div>
 
-                {/* Recommendation banner */}
+                {/* AI Recommendation Banner */}
                 <div className={cn('enterprise-card p-5 flex items-start gap-4 animate-view-enter stagger-4',
                   analysisData.overallScore >= 75 ? 'border-emerald-200 bg-emerald-50'
                   : analysisData.overallScore >= 55 ? 'border-amber-200 bg-amber-50'
@@ -1052,19 +1400,19 @@ export default function StudentDashboard() {
                   </div>
                 </div>
 
-                {/* Applied jobs timeline */}
+                {/* Applied Jobs Timeline */}
                 {analysisData.appliedJobs.length > 0 && (
                   <div className="enterprise-card p-6 animate-view-enter stagger-5">
                     <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-5 flex items-center gap-1.5">
                       <Clock size={13} className="text-indigo-400" />Application Timeline
                     </h2>
                     <div className="relative pl-5">
-                      {/* Vertical line */}
+                      {/* Vertical connector line */}
                       <div className="absolute left-1.5 top-0 bottom-0 w-0.5 bg-gradient-to-b from-indigo-300 to-slate-200 rounded-full" />
                       <div className="space-y-5">
                         {analysisData.appliedJobs.map(({ job, matchScore }, i) => (
                           <div key={job.id} className={cn('relative flex items-start gap-4 animate-view-enter', `stagger-${Math.min(i + 1, 6)}`)}>
-                            {/* Timeline dot */}
+                            {/* Dot on the timeline */}
                             <div className="absolute -left-[18px] top-1.5 w-3 h-3 rounded-full bg-indigo-500 border-2 border-white shadow-sm timeline-dot" />
                             <div className="flex-1 bg-slate-50 border border-slate-200 rounded-xl p-4 hover:border-indigo-200 hover:shadow-card transition-all duration-200">
                               <div className="flex items-start justify-between gap-3">
@@ -1093,7 +1441,7 @@ export default function StudentDashboard() {
                   </div>
                 )}
 
-                {/* Skill comparison table */}
+                {/* Skill Comparison Table (Top 3 Matches) */}
                 <div className="enterprise-card p-6 animate-view-enter stagger-6">
                   <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-5 flex items-center gap-1.5">
                     <BarChart2 size={13} className="text-indigo-400" />Skills Comparison — Your Profile vs. Job Requirements
@@ -1107,10 +1455,14 @@ export default function StudentDashboard() {
                           <span className="text-xs font-bold text-indigo-600">{matchScore}% match</span>
                         </div>
                         <div className="h-2 bg-slate-100 rounded-full overflow-hidden mb-2">
-                          <div className="h-full bg-gradient-to-r from-indigo-500 to-violet-500 rounded-full skill-bar-fill"
-                            style={{ width: `${Math.round((matched.length / Math.max(job.requiredSkills.length, 1)) * 100)}%` }} />
+                          <div
+                            className="h-full bg-gradient-to-r from-indigo-500 to-violet-500 rounded-full skill-bar-fill"
+                            style={{ width: `${Math.round((matched.length / Math.max(job.requiredSkills.length, 1)) * 100)}%` }}
+                          />
                         </div>
-                        <p className="text-xs text-slate-500">{matched.length}/{job.requiredSkills.length} skills matched · {missing.length} to build</p>
+                        <p className="text-xs text-slate-500">
+                          {matched.length}/{job.requiredSkills.length} skills matched · {missing.length} to build
+                        </p>
                       </div>
                     );
                   })}
@@ -1124,8 +1476,11 @@ export default function StudentDashboard() {
       {/* ── Job Details Modal ────────────────────────────────────────────────── */}
       {selectedJob && (
         <JobDetailsModal
-          match={selectedJob} profile={profile} applying={applying}
-          appliedJobs={appliedJobs} onApply={handleApply}
+          match={selectedJob}
+          profile={profile}
+          applying={applying}
+          appliedJobs={appliedJobs}
+          onApply={handleApply}
           onClose={() => setSelectedJob(null)}
           onOpenChat={(convId) => {
             setSelectedJob(null);
@@ -1138,8 +1493,12 @@ export default function StudentDashboard() {
 }
 
 // =============================================================================
-// Shared: JobMatchList
+// CHAPTER 6: REUSABLE JOB MATCH LIST
 // =============================================================================
+
+/**
+ * JobMatchList: Renders job cards with match scores, requirements, and application triggers.
+ */
 function JobMatchList({
   matches,
   profile,
@@ -1161,38 +1520,53 @@ function JobMatchList({
   onOpenChat?: (conversationId?: string) => void;
   showAll?: boolean;
 }) {
-  if (loadingMatches) return (
-    <div className="space-y-4">
-      {Array.from({ length: 3 }).map((_, i) => (
-        <div key={i} className="border border-slate-200 rounded-xl p-5">
-          <div className="skeleton h-4 w-1/2 mb-3" /><div className="skeleton h-3 w-1/3" />
-        </div>
-      ))}
-    </div>
-  );
-
-  if (matches.length === 0) return (
-    <div className="text-center py-16">
-      <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
-        <Briefcase size={28} className="text-slate-400" />
+  // Skeleton loading placeholder
+  if (loadingMatches) {
+    return (
+      <div className="space-y-4">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div key={i} className="border border-slate-200 rounded-xl p-5">
+            <div className="skeleton h-4 w-1/2 mb-3" />
+            <div className="skeleton h-3 w-1/3" />
+          </div>
+        ))}
       </div>
-      <p className="font-semibold text-slate-700 text-base">No matches found</p>
-      <p className="text-slate-400 text-sm mt-1">{!profile ? 'Upload your resume to start matching' : 'Try a different filter'}</p>
-    </div>
-  );
+    );
+  }
+
+  // Empty state
+  if (matches.length === 0) {
+    return (
+      <div className="text-center py-16">
+        <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
+          <Briefcase size={28} className="text-slate-400" />
+        </div>
+        <p className="font-semibold text-slate-700 text-base">No matches found</p>
+        <p className="text-slate-400 text-sm mt-1">
+          {!profile ? 'Upload your resume to start matching' : 'Try a different filter'}
+        </p>
+      </div>
+    );
+  }
+
+  const jobsToDisplay = showAll ? matches : matches;
 
   return (
     <div className="space-y-4">
-      {(showAll ? matches : matches).map((jobMatch, idx) => {
+      {jobsToDisplay.map((jobMatch, idx) => {
         const { matchScore, job, applicationStatus, conversationId } = jobMatch;
         const { matched, missing } = analyzeSkillGap(job.requiredSkills, profile?.parsedSkills ?? []);
         const isApplied = appliedJobs.has(job.id);
-        const canApply  = matchScore >= 50 && !isApplied;
+        const canApply = matchScore >= 50 && !isApplied;
 
         return (
-          <div key={job.id} className={cn('job-card flex flex-col gap-4 animate-view-enter', idx < 6 && `stagger-${Math.min(idx + 1, 6)}`)}>
+          <div
+            key={job.id}
+            className={cn('job-card flex flex-col gap-4 animate-view-enter', idx < 6 && `stagger-${Math.min(idx + 1, 6)}`)}
+          >
             <div className="flex flex-col sm:flex-row sm:items-start gap-4">
-              {/* Score */}
+
+              {/* Match Score Gauge */}
               <div className="flex-shrink-0 flex flex-col items-center gap-1">
                 <CircularProgress score={matchScore} size={72} stroke={7} />
                 <span className={cn('text-[10px] font-bold px-2 py-0.5 rounded-full',
@@ -1203,7 +1577,7 @@ function JobMatchList({
                 </span>
               </div>
 
-              {/* Info */}
+              {/* Job Details & Company Info */}
               <div className="flex-1 min-w-0">
                 <h3 className="font-black text-slate-900 text-base leading-snug mb-0.5">{job.title}</h3>
                 {job.recruiter?.recruiterProfile && (
@@ -1226,14 +1600,16 @@ function JobMatchList({
                   <span className="text-xs bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1 font-medium text-slate-600">
                     Exp: <span className="font-bold text-slate-800">{job.minExperience} yrs</span>
                   </span>
-                  <button onClick={() => onViewDetails(jobMatch)}
-                    className="flex items-center gap-1 text-xs text-indigo-600 font-semibold hover:underline underline-offset-2 transition-colors">
+                  <button
+                    onClick={() => onViewDetails(jobMatch)}
+                    className="flex items-center gap-1 text-xs text-indigo-600 font-semibold hover:underline underline-offset-2 transition-colors"
+                  >
                     <BookOpen size={11} />View Full Details
                   </button>
                 </div>
               </div>
 
-              {/* Actions: Apply / Chat */}
+              {/* Action Buttons: Chat with Recruiter / Apply Now */}
               <div className="flex flex-col sm:flex-row items-center gap-2">
                 {isApplied && applicationStatus === 'SHORTLISTED' && onOpenChat && (
                   <button
@@ -1246,14 +1622,24 @@ function JobMatchList({
                     Chat with Recruiter
                   </button>
                 )}
-                <button onClick={() => void onApply(job.id, job.title)}
+                <button
+                  onClick={() => void onApply(job.id, job.title)}
                   disabled={applying === job.id || !canApply}
-                  className={cn('flex-shrink-0 flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-all duration-150 w-full sm:w-auto',
+                  className={cn(
+                    'flex-shrink-0 flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-all duration-150 w-full sm:w-auto',
                     isApplied ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-not-allowed'
                     : canApply ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm active:scale-[0.97]'
                     : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200',
-                    applying === job.id && 'opacity-70')}>
-                  {applying === job.id ? <Loader2 size={14} className="animate-spin" /> : isApplied ? <CheckCircle size={14} /> : <ChevronRight size={14} />}
+                    applying === job.id && 'opacity-70'
+                  )}
+                >
+                  {applying === job.id ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : isApplied ? (
+                    <CheckCircle size={14} />
+                  ) : (
+                    <ChevronRight size={14} />
+                  )}
                   {isApplied
                     ? (applicationStatus === 'SHORTLISTED' ? 'Shortlisted 🎉' : applicationStatus === 'REJECTED' ? 'Reviewed' : 'Applied')
                     : matchScore >= 50 ? 'Apply Now' : 'Below Threshold'}
@@ -1261,7 +1647,7 @@ function JobMatchList({
               </div>
             </div>
 
-            {/* Skill gap */}
+            {/* Skill Gap Pills & Advice */}
             <div className="pt-3 border-t border-slate-100">
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {matched.map(s => <span key={s} className="skill-matched">✓ {s}</span>)}
@@ -1310,8 +1696,12 @@ function JobMatchList({
 }
 
 // =============================================================================
-// JobDetailsModal (preserved exactly)
+// CHAPTER 7: JOB DETAILS POPUP MODAL
 // =============================================================================
+
+/**
+ * JobDetailsModal: Displays comprehensive job descriptions, criteria, and skill requirements.
+ */
 function JobDetailsModal({
   match,
   profile,
@@ -1336,54 +1726,141 @@ function JobDetailsModal({
   const designation = job.recruiter?.recruiterProfile?.designation;
   const { matched, missing } = analyzeSkillGap(job.requiredSkills, profile?.parsedSkills ?? []);
 
+  // Keyboard accessibility: Close on Escape key press
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
-  useEffect(() => { document.body.style.overflow = 'hidden'; return () => { document.body.style.overflow = ''; }; }, []);
+
+  // Lock background scrolling while modal is open
+  useEffect(() => {
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, []);
 
   return (
-    <div onClick={e => { if (e.target === e.currentTarget) onClose(); }}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm animate-fade-in">
+    <div
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm animate-fade-in"
+    >
       <div className="relative bg-white w-full sm:max-w-2xl max-h-[92vh] sm:max-h-[85vh] rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col animate-slide-up overflow-hidden">
+        {/* Header */}
         <div className="flex items-start justify-between gap-4 p-6 border-b border-slate-200 flex-shrink-0">
           <div className="flex-1 min-w-0">
             <h2 className="text-xl font-black text-slate-900">{job.title}</h2>
-            {company && <p className="text-sm text-slate-500 mt-1 flex items-center gap-1.5"><Building2 size={13} className="text-slate-400" /><span className="font-semibold text-slate-700">{company}</span>{designation && <><span className="text-slate-300">·</span><span>{designation}</span></>}</p>}
+            {company && (
+              <p className="text-sm text-slate-500 mt-1 flex items-center gap-1.5">
+                <Building2 size={13} className="text-slate-400" />
+                <span className="font-semibold text-slate-700">{company}</span>
+                {designation && (
+                  <>
+                    <span className="text-slate-300">·</span>
+                    <span>{designation}</span>
+                  </>
+                )}
+              </p>
+            )}
           </div>
           <div className="flex flex-col items-center gap-1 flex-shrink-0">
             <CircularProgress score={matchScore} size={60} stroke={6} />
-            <span className={cn('text-[10px] font-bold px-2 py-0.5 rounded-full', matchScore >= 80 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : matchScore >= 50 ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-red-50 text-red-700 border border-red-200')}>
+            <span className={cn('text-[10px] font-bold px-2 py-0.5 rounded-full',
+              matchScore >= 80 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+              : matchScore >= 50 ? 'bg-amber-50 text-amber-700 border border-amber-200'
+              : 'bg-red-50 text-red-700 border border-red-200')}>
               {matchScore >= 80 ? 'Excellent' : matchScore >= 50 ? 'Good Fit' : 'Low Match'}
             </span>
           </div>
-          <button onClick={onClose} className="flex-shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"><X size={18} /></button>
+          <button
+            onClick={onClose}
+            className="flex-shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+          >
+            <X size={18} />
+          </button>
         </div>
+
+        {/* Scrollable Body Content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           <div className="flex flex-wrap gap-2">
-            <span className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700"><Award size={12} className="text-indigo-500" />Min CGPA: <span className="text-indigo-700 font-black ml-0.5">{job.minCgpa}</span></span>
-            <span className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700"><Briefcase size={12} className="text-indigo-500" />Min Experience: <span className="text-indigo-700 font-black ml-0.5">{job.minExperience} yrs</span></span>
+            <span className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700">
+              <Award size={12} className="text-indigo-500" />
+              Min CGPA: <span className="text-indigo-700 font-black ml-0.5">{job.minCgpa}</span>
+            </span>
+            <span className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700">
+              <Briefcase size={12} className="text-indigo-500" />
+              Min Experience: <span className="text-indigo-700 font-black ml-0.5">{job.minExperience} yrs</span>
+            </span>
           </div>
-          <div><h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3 flex items-center gap-1.5"><FileText size={12} className="text-indigo-400" />Job Description</h3><p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">{job.description}</p></div>
+
           <div>
-            <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3 flex items-center gap-1.5"><Zap size={12} className="text-indigo-400" />Required Skills<span className="ml-auto text-[10px] font-bold text-slate-400 normal-case">{matched.length}/{job.requiredSkills.length} matched</span></h3>
+            <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3 flex items-center gap-1.5">
+              <FileText size={12} className="text-indigo-400" />Job Description
+            </h3>
+            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">{job.description}</p>
+          </div>
+
+          <div>
+            <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3 flex items-center gap-1.5">
+              <Zap size={12} className="text-indigo-400" />Required Skills
+              <span className="ml-auto text-[10px] font-bold text-slate-400 normal-case">{matched.length}/{job.requiredSkills.length} matched</span>
+            </h3>
             <div className="flex flex-wrap gap-1.5">
               {job.requiredSkills.map(skill => {
-                const isMat = matched.map(s => s.toLowerCase()).includes(skill.toLowerCase());
-                return <span key={skill} className={cn('px-2.5 py-1 rounded-md text-xs font-semibold border', isMat ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-600 border-red-200')}>{isMat ? '✓' : '✗'} {skill}</span>;
+                const isMatched = matched.map(s => s.toLowerCase()).includes(skill.toLowerCase());
+                return (
+                  <span
+                    key={skill}
+                    className={cn('px-2.5 py-1 rounded-md text-xs font-semibold border',
+                      isMatched ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-600 border-red-200')}
+                  >
+                    {isMatched ? '✓' : '✗'} {skill}
+                  </span>
+                );
               })}
             </div>
           </div>
+
           {missing.length > 0 && (
-            <div className={cn('rounded-xl p-4 space-y-3 border', missing.length <= 2 ? 'bg-amber-50 border-amber-100' : missing.length <= 5 ? 'bg-orange-50 border-orange-100' : 'bg-red-50 border-red-100')}>
-              <div className="flex items-center gap-2"><Info size={14} className={missing.length <= 2 ? 'text-amber-600' : missing.length <= 5 ? 'text-orange-600' : 'text-red-500'} /><p className={cn('text-xs font-bold uppercase tracking-wide', missing.length <= 2 ? 'text-amber-800' : missing.length <= 5 ? 'text-orange-800' : 'text-red-800')}>{missing.length} skill{missing.length !== 1 ? 's' : ''} to build</p></div>
-              <div className="space-y-2">{missing.map(skill => <div key={skill} className="flex items-start gap-2.5 bg-white/70 rounded-lg p-2.5"><span className={cn('w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0', missing.length <= 2 ? 'bg-amber-400' : missing.length <= 5 ? 'bg-orange-400' : 'bg-red-400')} /><div><span className="text-xs font-bold text-slate-800 capitalize">{skill}</span><p className="text-xs text-slate-500 mt-0.5 leading-relaxed">{SKILL_ADVICE[skill.toLowerCase()] ?? `Build a hands-on project demonstrating ${skill}.`}</p></div></div>)}</div>
+            <div className={cn('rounded-xl p-4 space-y-3 border',
+              missing.length <= 2 ? 'bg-amber-50 border-amber-100' : missing.length <= 5 ? 'bg-orange-50 border-orange-100' : 'bg-red-50 border-red-100')}>
+              <div className="flex items-center gap-2">
+                <Info size={14} className={missing.length <= 2 ? 'text-amber-600' : missing.length <= 5 ? 'text-orange-600' : 'text-red-500'} />
+                <p className={cn('text-xs font-bold uppercase tracking-wide', missing.length <= 2 ? 'text-amber-800' : missing.length <= 5 ? 'text-orange-800' : 'text-red-800')}>
+                  {missing.length} skill{missing.length !== 1 ? 's' : ''} to build
+                </p>
+              </div>
+              <div className="space-y-2">
+                {missing.map(skill => (
+                  <div key={skill} className="flex items-start gap-2.5 bg-white/70 rounded-lg p-2.5">
+                    <span className={cn('w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0', missing.length <= 2 ? 'bg-amber-400' : missing.length <= 5 ? 'bg-orange-400' : 'bg-red-400')} />
+                    <div>
+                      <span className="text-xs font-bold text-slate-800 capitalize">{skill}</span>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                        {SKILL_ADVICE[skill.toLowerCase()] ?? `Build a hands-on project demonstrating ${skill}.`}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
+
           {matched.length === job.requiredSkills.length && job.requiredSkills.length > 0 && (
-            <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-3 flex items-start gap-2.5"><CheckCircle size={15} className="text-emerald-600 mt-0.5 flex-shrink-0" /><div><p className="text-sm font-bold text-emerald-800">Perfect Skill Match! 🎉</p><p className="text-xs text-emerald-700 mt-0.5">Your resume covers every required skill.</p></div></div>
+            <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-3 flex items-start gap-2.5">
+              <CheckCircle size={15} className="text-emerald-600 mt-0.5 flex-shrink-0" />
+              <div>
+                <p className="text-sm font-bold text-emerald-800">Perfect Skill Match! 🎉</p>
+                <p className="text-xs text-emerald-700 mt-0.5">Your resume covers every required skill.</p>
+              </div>
+            </div>
           )}
         </div>
+
+        {/* Footer Actions */}
         <div className="flex-shrink-0 border-t border-slate-200 p-5 bg-white flex items-center gap-3">
           {isApplied && applicationStatus === 'SHORTLISTED' && onOpenChat && (
             <button
@@ -1395,16 +1872,26 @@ function JobDetailsModal({
               Chat with Recruiter
             </button>
           )}
-          <button onClick={() => void onApply(job.id, job.title)} disabled={applying === job.id || !canApply}
-            className={cn('flex-1 flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-sm font-bold transition-all duration-150',
+          <button
+            onClick={() => void onApply(job.id, job.title)}
+            disabled={applying === job.id || !canApply}
+            className={cn(
+              'flex-1 flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-sm font-bold transition-all duration-150',
               isApplied ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-not-allowed'
               : canApply ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm active:scale-[0.97]'
               : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200',
-              applying === job.id && 'opacity-70 cursor-not-allowed')}>
+              applying === job.id && 'opacity-70 cursor-not-allowed'
+            )}
+          >
             {applying === job.id ? <Loader2 size={16} className="animate-spin" /> : isApplied ? <CheckCircle size={16} /> : <ChevronRight size={16} />}
             {isApplied ? 'Already Applied' : matchScore >= 50 ? 'Apply Now' : 'Score Below Threshold (50%)'}
           </button>
-          <button onClick={onClose} className="px-5 py-3 rounded-xl border border-slate-200 text-slate-600 bg-white hover:bg-slate-50 text-sm font-semibold transition-colors">Close</button>
+          <button
+            onClick={onClose}
+            className="px-5 py-3 rounded-xl border border-slate-200 text-slate-600 bg-white hover:bg-slate-50 text-sm font-semibold transition-colors"
+          >
+            Close
+          </button>
         </div>
       </div>
     </div>

@@ -1,14 +1,27 @@
+/**
+ * ============================================================================
+ * GLOBAL DESIGN SYSTEM & STYLESHEET (index.css)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Configures Tailwind CSS 4 (`@import "tailwindcss";`).
+ * - Imports Google Fonts: 'Plus Jakarta Sans' (for headings) and 'Inter' (for body text).
+ * - Defines CSS custom properties (variables) for elevation shadows, Indigo color palette,
+ *   and glassmorphism backdrops (`--glass-bg`, `--glass-blur`).
+ * - Establishes keyframe animations (`fadeIn`, `slideUp`, `barGrow`, `radarPulse`).
+ * - Exposes reusable utility classes:
+ *   * `.enterprise-card` / `.glass-card` / `.job-card`
+ *   * `.skill-matched` / `.skill-missing` (dynamic gap analysis pills)
+ *   * `.btn-primary` / `.btn-ghost`
+ * ============================================================================
+ */
+
 @import "tailwindcss";
 
-/* ── Fonts ─────────────────────────────────────────────────────────────────── */
+/* ── Typography Fonts ──────────────────────────────────────────────────────── */
 @import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap');
 
-/* ============================================================
-   CareerNest — Elite Tier Design System
-   Typography + Glassmorphism + Motion Blur
-   ============================================================ */
-
-/* ── CSS Variables ───────────────────────────────────────────────────────── */
+/* ── CSS Theme Variables ───────────────────────────────────────────────────── */
 :root {
   /* Type scale */
   --font-heading: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
@@ -29,19 +42,18 @@
   --indigo-600: #4f46e5;
   --indigo-700: #4338ca;
 
-  /* Glass */
+  /* Glassmorphism */
   --glass-bg:     rgba(255, 255, 255, 0.72);
   --glass-border: rgba(255, 255, 255, 0.55);
   --glass-blur:   blur(20px) saturate(160%);
 }
 
-/* ── Base ─────────────────────────────────────────────────────────────────── */
+/* ── Base Styles ───────────────────────────────────────────────────────────── */
 @layer base {
   *, *::before, *::after { box-sizing: border-box; }
 
   html, body, #root {
     width: 100%; height: 100%; margin: 0; padding: 0;
-    /* Soft gradient base instead of flat slate-50 */
     background: linear-gradient(135deg, #f0f4ff 0%, #f8fafc 45%, #faf5ff 100%);
     background-attachment: fixed;
     color: #0f172a;
@@ -49,20 +61,19 @@
 
   body {
     font-family: var(--font-body);
-    font-feature-settings: "cv02","cv03","cv04","cv11"; /* Inter optical tweaks */
+    font-feature-settings: "cv02","cv03","cv04","cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
   }
 
-  /* ── Headings use Plus Jakarta Sans ── */
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-heading);
     font-feature-settings: "ss01","ss02";
     letter-spacing: -0.025em;
   }
 
-  /* Elite scrollbar */
+  /* Custom scrollbar */
   ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
@@ -74,10 +85,7 @@
   :focus-visible { outline: 2px solid var(--indigo-500); outline-offset: 2px; }
 }
 
-/* ============================================================
-   Keyframes
-   ============================================================ */
-
+/* ── Animations & Keyframes ────────────────────────────────────────────────── */
 @keyframes fadeIn {
   from { opacity: 0; }
   to   { opacity: 1; }
@@ -129,15 +137,9 @@
   50%       { transform: scale(1.1); box-shadow: 0 0 0 6px rgba(99,102,241,0); }
 }
 
-/* ============================================================
-   Utilities
-   ============================================================ */
+/* ── Reusable Component Utility Classes ────────────────────────────────────── */
 @layer utilities {
-
-  /* ── View transitions — blur-out + slide-up ── */
-  .animate-view-enter {
-    animation: slideUp 0.38s cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
+  .animate-view-enter { animation: slideUp 0.38s cubic-bezier(0.16, 1, 0.3, 1) both; }
   .animate-fade-in     { animation: fadeIn     0.25s ease both; }
   .animate-slide-up    { animation: slideUp    0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
   .animate-slide-in-left { animation: slideInLeft 0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
@@ -152,7 +154,7 @@
   .stagger-5 { animation-delay: 0.23s; }
   .stagger-6 { animation-delay: 0.28s; }
 
-  /* ── Background gradient orbs ── */
+  /* Ambient glowing background orbs */
   .bg-orb {
     position: fixed;
     border-radius: 50%;
@@ -181,8 +183,7 @@
     animation: orbFloat 30s ease-in-out infinite reverse;
   }
 
-  /* ── Typography scale ── */
-  /* Display — page hero titles */
+  /* Typography scale */
   .type-display {
     font-family: var(--font-heading);
     font-size: 1.75rem;
@@ -191,7 +192,6 @@
     line-height: 1.15;
     color: #0f172a;
   }
-  /* Title — section/card main title */
   .type-title {
     font-family: var(--font-heading);
     font-size: 1rem;
@@ -200,7 +200,6 @@
     line-height: 1.35;
     color: #0f172a;
   }
-  /* Label — ALL CAPS micro-headers */
   .type-label {
     font-size: 0.6875rem;
     font-weight: 700;
@@ -209,7 +208,6 @@
     color: #94a3b8;
     font-family: var(--font-body);
   }
-  /* Stat number */
   .type-stat {
     font-family: var(--font-heading);
     font-size: 2.25rem;
@@ -218,14 +216,12 @@
     line-height: 1;
     color: #0f172a;
   }
-  /* Body — readable prose */
   .type-body {
     font-size: 0.875rem;
     font-weight: 400;
     line-height: 1.65;
     color: #475569;
   }
-  /* Caption / helper */
   .type-caption {
     font-size: 0.75rem;
     font-weight: 500;
@@ -233,7 +229,7 @@
     line-height: 1.5;
   }
 
-  /* ── Gradient text ── */
+  /* Gradient text */
   .gradient-text {
     background: linear-gradient(135deg, #4f46e5, #7c3aed);
     -webkit-background-clip: text;
@@ -247,7 +243,7 @@
     background-clip: text;
   }
 
-  /* ── Enterprise Card — glass-backed ── */
+  /* Enterprise Card */
   .enterprise-card {
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
@@ -264,7 +260,6 @@
     border-color: rgba(199, 210, 254, 0.85);
     transform: translateY(-1.5px);
   }
-  /* Highlighted card (e.g. modal, analysis hero) */
   .enterprise-card-hero {
     background: linear-gradient(135deg, rgba(255,255,255,0.88) 0%, rgba(238,242,255,0.72) 100%);
     backdrop-filter: blur(24px) saturate(180%);
@@ -274,7 +269,7 @@
     box-shadow: var(--shadow-lg);
   }
 
-  /* ── Glassmorphism card (for analysis, modals) ── */
+  /* Glassmorphism card */
   .glass-card {
     background: rgba(255, 255, 255, 0.68);
     backdrop-filter: blur(24px) saturate(180%);
@@ -284,7 +279,7 @@
     box-shadow: 0 8px 32px rgba(99,102,241,0.09), 0 2px 8px rgba(0,0,0,0.04);
   }
 
-  /* ── Left-accent job card ── */
+  /* Left-accent job card */
   .job-card {
     background: rgba(255,255,255,0.8);
     backdrop-filter: blur(12px);
@@ -303,7 +298,7 @@
     transform: translateX(3px) translateY(-1px);
   }
 
-  /* ── Stat card ── */
+  /* Stat card */
   .stat-card {
     background: rgba(255,255,255,0.80);
     backdrop-filter: blur(16px) saturate(160%);
@@ -320,7 +315,7 @@
     transform: translateY(-3px);
   }
 
-  /* ── Skill gap pills ── */
+  /* Skill gap pills */
   .skill-matched {
     padding: 0.25rem 0.625rem;
     background: rgba(236,253,245,0.85);
@@ -354,10 +349,10 @@
     box-shadow: 0 2px 8px rgba(220,38,38,0.12);
   }
 
-  /* ── Animated skill bar ── */
+  /* Animated skill bar */
   .skill-bar-fill { animation: barGrow 0.85s cubic-bezier(0.16, 1, 0.3, 1) both; }
 
-  /* ── Nav item ── */
+  /* Navigation item */
   .nav-item {
     display: flex; align-items: center; gap: 0.625rem;
     padding: 0.5rem 0.875rem;
@@ -383,7 +378,7 @@
   }
   .nav-item.active .nav-icon { color: #4338ca; }
 
-  /* ── Primary button ── */
+  /* Primary action button */
   .btn-primary {
     display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
     background: linear-gradient(135deg, #4f46e5, #4338ca);
@@ -405,7 +400,7 @@
   .btn-primary:active { transform: scale(0.97); }
   .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 
-  /* ── Ghost button ── */
+  /* Ghost secondary button */
   .btn-ghost {
     display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
     color: #475569; font-size: 0.875rem; font-weight: 500;
@@ -414,10 +409,8 @@
   }
   .btn-ghost:hover { background: rgba(241,245,249,0.9); color: #0f172a; }
 
-  /* ── Section header ── */
   .section-header { border-bottom: 1px solid rgba(226,232,240,0.6); padding-bottom: 1.25rem; margin-bottom: 1.5rem; }
 
-  /* ── Shimmer skeleton ── */
   .skeleton {
     background: linear-gradient(90deg, rgba(241,245,249,0.8) 25%, rgba(226,232,240,0.9) 50%, rgba(241,245,249,0.8) 75%);
     background-size: 400% 100%;
@@ -425,28 +418,20 @@
     animation: shimmer 1.6s ease-in-out infinite;
   }
 
-  /* ── Radar chart ── */
   .radar-polygon { animation: radarPulse 3.5s ease-in-out infinite; }
   .score-glow    { filter: drop-shadow(0 0 6px rgba(99,102,241,0.45)); }
-
-  /* ── Timeline dot pulse ── */
-  .timeline-dot { animation: dotPulse 2.5s ease-in-out infinite; }
-
-  /* ── Card glow on hover (for analysis cards) ── */
+  .timeline-dot  { animation: dotPulse 2.5s ease-in-out infinite; }
   .card-glow:hover { animation: glowPulse 2s ease-in-out infinite; }
 
-  /* ── Dot grid bg ── */
   .dot-grid {
     background-image: radial-gradient(circle, rgba(148,163,184,0.25) 1px, transparent 1px);
     background-size: 24px 24px;
   }
 
-  /* ── Badge variants ── */
   .badge-match-high { @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200; }
   .badge-match-mid  { @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200; }
   .badge-match-low  { @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-50 text-red-700 border border-red-200; }
 
-  /* ── Shadow card (for applicant rows) ── */
   .shadow-card       { box-shadow: var(--shadow-sm); }
   .shadow-card-hover { box-shadow: var(--shadow-md); }
 }

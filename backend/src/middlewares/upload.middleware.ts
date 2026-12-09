@@ -1,116 +1,142 @@
+/**
+ * @file upload.middleware.ts
+ * @description Memory-Buffered PDF Upload Middleware & Cloudinary Stream Helper.
+ *
+ * Supports two ingestion paths cleanly with ZERO local disk storage:
+ *   1. Primary Production Path: Client uploads directly to Cloudinary via signed signature
+ *      and sends `{ resumeUrl, publicId }` as JSON (`uploadResumeOptional` passes straight through).
+ *   2. Multipart Fallback Path: Validates MIME type, PDF magic bytes (`%PDF-`), and 5 MB cap
+ *      in memory before streaming directly to Cloudinary (`uploadBufferToCloudinary`).
+ */
+
 import multer from 'multer';
 import { v2 as cloudinary } from 'cloudinary';
-import { CloudinaryStorage } from 'multer-storage-cloudinary';
 import type { Request, Response, NextFunction } from 'express';
+import {
+  RESUME_FOLDER,
+  MAX_RESUME_BYTES,
+  hasPdfMagicHeader,
+  verifyPdfBufferContent,
+} from '../services/resumeUploadSecurity.service.js';
 
-// =============================================================================
-// Cloudinary Configuration
-// =============================================================================
-// Credentials are read exclusively from environment variables — never hardcoded.
-// Required .env keys:
-//   CLOUDINARY_CLOUD_NAME  — your cloud name (e.g. "dxxxxxx")
-//   CLOUDINARY_API_KEY     — numeric API key (e.g. "123456789012345")
-//   CLOUDINARY_API_SECRET  — API secret (treat like a password)
-//
-// Obtain all three from https://console.cloudinary.com → Settings → API Keys.
-// =============================================================================
 cloudinary.config({
   cloud_name: process.env['CLOUDINARY_CLOUD_NAME'] ?? '',
-  api_key:    process.env['CLOUDINARY_API_KEY']    ?? '',
+  api_key: process.env['CLOUDINARY_API_KEY'] ?? '',
   api_secret: process.env['CLOUDINARY_API_SECRET'] ?? '',
 });
 
-// =============================================================================
-// Cloudinary Storage Engine
-// =============================================================================
-// Files are streamed directly from memory to Cloudinary — they are NEVER
-// written to the local disk. This is the core fix for the ephemeral-storage
-// production bottleneck identified in the pre-deployment audit.
-//
-// Configuration:
-//   folder         — organises uploads under a dedicated "careernest_resumes"
-//                    folder in your Cloudinary media library
-//   allowedFormats — Cloudinary's own format gate; rejects non-PDFs at the
-//                    upload layer (defence-in-depth alongside our MIME filter)
-//   resource_type  — "raw" is required for PDFs; "image"/"video" won't work
-//   use_filename   — false: Cloudinary generates a unique public_id (UUIDv4-like)
-//   unique_filename — true: appends a random suffix to prevent collisions
-// =============================================================================
-const cloudinaryStorage = new CloudinaryStorage({
-  cloudinary,
-  params: {
-    folder:           'careernest_resumes',
-    allowed_formats:  ['pdf'],
-    resource_type:    'raw',
-    use_filename:     false,
-    unique_filename:  true,
-  } as object, // CloudinaryStorage params type accepts additional keys via intersection
-});
-
-// =============================================================================
-// File Type Filter — STRICT PDF-only Gate (MIME inspection)
-// =============================================================================
-// MIME type check runs before bytes hit Cloudinary, rejecting non-PDF attempts
-// at the Express layer.  File extensions are easily spoofed (shell.php → resume.pdf),
-// so MIME-type inspection is the authoritative gate.
-// =============================================================================
 const fileFilter = (
   _req: Request,
   file: Express.Multer.File,
-  cb:   multer.FileFilterCallback,
+  callback: multer.FileFilterCallback,
 ): void => {
   if (file.mimetype === 'application/pdf') {
-    cb(null, true);
+    callback(null, true);
   } else {
-    cb(new Error('Invalid file type. Only PDF files (.pdf) are accepted.'));
+    callback(new Error('Invalid file type. Only PDF files (.pdf) are accepted.'));
   }
 };
 
-// =============================================================================
-// Multer Instance (Cloudinary-backed)
-// =============================================================================
 const upload = multer({
-  storage: cloudinaryStorage,
+  storage: multer.memoryStorage(),
   fileFilter,
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5 MB hard cap — prevents storage cost abuse
-    files: 1,                  // Single-file endpoint — reject multi-file abuse
+    fileSize: MAX_RESUME_BYTES, // 5 MB maximum
+    files: 1,
   },
 });
 
-// =============================================================================
-// uploadResumeSingle — Wrapped Middleware Export
-// =============================================================================
-// Multer errors are not caught by Express's default error handler when using
-// upload.single() directly in a route array.  We wrap it so MulterErrors
-// (LIMIT_FILE_SIZE, LIMIT_UNEXPECTED_FILE, etc.) and our custom fileFilter
-// error both return clean JSON instead of crashing the request pipeline.
-//
-// After this middleware resolves successfully:
-//   req.file.path     — the HTTPS Cloudinary secure URL  ← used by controller
-//   req.file.filename — the Cloudinary public_id
-// =============================================================================
+/**
+ * Verifies the uploaded Buffer actually begins with the `%PDF-` magic header.
+ */
+export function hasPdfMagicBytes(buffer: Buffer | undefined): boolean {
+  return hasPdfMagicHeader(buffer);
+}
+
+/**
+ * Streams an in-memory PDF Buffer directly to Cloudinary `raw` storage (zero disk writes).
+ */
+export function uploadPdfBufferToCloudinary(
+  buffer: Buffer,
+  userId: string,
+): Promise<{ secureUrl: string; publicId: string }> {
+  const timestamp = Math.round(Date.now() / 1000);
+  const publicId = `resume_${userId}_${timestamp}.pdf`;
+
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: RESUME_FOLDER,
+        public_id: publicId,
+        resource_type: 'raw',
+      },
+      (error, result) => {
+        if (error || !result?.secure_url) {
+          reject(error ?? new Error('Cloudinary upload failed without returning a URL.'));
+          return;
+        }
+        resolve({
+          secureUrl: result.secure_url,
+          publicId: result.public_id,
+        });
+      },
+    );
+
+    stream.end(buffer);
+  });
+}
+
+/**
+ * Wraps `upload.single('resume')` with JSON error normalization and magic-byte validation.
+ */
 export const uploadResumeSingle = (req: Request, res: Response, next: NextFunction): void => {
-  upload.single('resume')(req, res, (err: unknown) => {
+  upload.single('resume')(req, res, async (err: unknown) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         res.status(413).json({
           success: false,
-          message: 'File too large. Maximum allowed size is 5 MB.',
+          message: 'File too large. Maximum allowed resume size is 5 MB.',
         });
         return;
       }
-      res.status(400).json({ success: false, message: `Upload error: ${err.message}` });
+      res.status(400).json({
+        success: false,
+        message: `File upload error: ${err.message}`,
+      });
       return;
     }
 
     if (err instanceof Error) {
-      // Custom fileFilter error (invalid MIME type)
-      res.status(400).json({ success: false, message: err.message });
+      res.status(400).json({
+        success: false,
+        message: err.message,
+      });
       return;
     }
 
-    // No error — file is on Cloudinary, req.file.path = secure_url
+    if (req.file) {
+      const pdfCheck = await verifyPdfBufferContent(req.file.buffer);
+      if (!pdfCheck.valid) {
+        res.status(400).json({
+          success: false,
+          message: pdfCheck.reason,
+        });
+        return;
+      }
+    }
+
     next();
   });
+};
+
+/**
+ * Runs multipart upload middleware only when the request carries `multipart/form-data`,
+ * allowing JSON `{ resumeUrl, publicId }` requests from signed direct uploads to bypass Multer.
+ */
+export const uploadResumeOptional = (req: Request, res: Response, next: NextFunction): void => {
+  if (req.is('multipart/form-data')) {
+    uploadResumeSingle(req, res, next);
+    return;
+  }
+  next();
 };

@@ -1,125 +1,164 @@
+/**
+ * ============================================================================
+ * JOB & APPLICANT ROUTER (job.routes.ts)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Defines HTTP endpoints for job lifecycle management:
+ *   * Job creation & deletion (Recruiters & Admins)
+ *   * Job listing & feed browsing (Students, Recruiters, Admins)
+ *   * Recruiter-specific postings retrieval
+ *   * Candidate application review & status transitions (Shortlist / Reject)
+ *   * Platform-wide metrics for Admin Dashboard
+ * 
+ * ⚠️ CRITICAL EXPRESS ROUTING CONCEPT (ROUTE DECLARATION ORDER):
+ * In Express, routes are evaluated in the EXACT order they are registered:
+ * - Static literal paths like `/my-postings` and `/admin-stats` MUST be declared
+ *   BEFORE parameterized paths like `/:id` or `/:jobId/applicants`.
+ * - If `/:id` were declared first, a request to `/my-postings` would mistakenly match
+ *   `/:id` with `req.params.id = "my-postings"`, causing a database lookup failure!
+ * 
+ * CONNECTS TO:
+ * - Auth Middleware (`../middlewares/auth.middleware.js`): verifyToken, requireRole
+ * - Job Controller (`../controllers/job.controller.js`): Controller logic handlers
+ * ============================================================================
+ */
+
 import { Router } from 'express';
 import { verifyToken, requireRole } from '../middlewares/auth.middleware.js';
 import {
   createJob,
   getAllJobs,
+  getJobById,
   getMyJobs,
   getJobApplicants,
+  updateJob,
   deleteJob,
-  getAdminStats,   // Real-time platform stats for Admin Dashboard
+  getAdminStats,
   updateApplicationStatus,
 } from '../controllers/job.controller.js';
 
 const router = Router();
 
-// =============================================================================
-// POST /api/jobs
-// =============================================================================
-// Creates a new job posting. Protected to RECRUITER and ADMIN only.
-// The LLM parses the description ONCE here — never again.
-//
-// Security chain: verifyToken → requireRole(['RECRUITER', 'ADMIN']) → createJob
-// =============================================================================
+// ============================================================================
+// 1. PUBLIC / SHARED AUTHENTICATED ENDPOINTS
+// ============================================================================
+
+/**
+ * GET /api/jobs
+ * Retrieves all active job postings for the student discovery feed.
+ * Accelerated by Redis Cache-Aside layer.
+ */
+router.get(
+  '/',
+  verifyToken,
+  getAllJobs
+);
+
+/**
+ * POST /api/jobs
+ * Creates a new job posting and extracts skills via Google Gemini AI.
+ * Restricted to RECRUITER and ADMIN roles.
+ */
 router.post(
   '/',
   verifyToken,
   requireRole(['RECRUITER', 'ADMIN']),
-  createJob,
+  createJob
 );
 
-// =============================================================================
-// GET /api/jobs
-// =============================================================================
-// Returns ALL active job listings. Used by Student feed and Admin overview.
-// Cache-first: Redis HIT → O(1), Redis MISS → PostgreSQL + prime cache.
-//
-// Security chain: verifyToken → getAllJobs
-// =============================================================================
-router.get(
-  '/',
-  verifyToken,
-  getAllJobs,
-);
+// ============================================================================
+// 2. STATIC ROUTES (MUST BE DECLARED BEFORE PARAMETERIZED /:id ROUTES)
+// ============================================================================
 
-// =============================================================================
-// GET /api/jobs/my-postings
-// =============================================================================
-// BUG FIX (Bug 1 — Cross-User Data Leakage):
-// Returns ONLY the authenticated recruiter's own job postings.
-// The controller enforces `where: { recruiterId: req.user.userId }`.
-//
-// ⚠ ROUTE ORDER IS CRITICAL: This route MUST be declared before `/:id`
-//   so Express doesn't interpret the literal string "my-postings" as
-//   an :id param and route it to the wrong handler.
-//
-// Security chain: verifyToken → requireRole(['RECRUITER','ADMIN']) → getMyJobs
-// =============================================================================
+/**
+ * GET /api/jobs/my-postings
+ * Retrieves only the job postings created by the authenticated recruiter.
+ * Strict per-user isolation prevents cross-recruiter data exposure.
+ */
 router.get(
   '/my-postings',
   verifyToken,
   requireRole(['RECRUITER', 'ADMIN']),
-  getMyJobs,
+  getMyJobs
 );
 
-// =============================================================================
-// GET /api/jobs/admin-stats
-// =============================================================================
-// Returns real-time platform counts: total students, total applications,
-// and active job count. Admin-only. No caching — always fresh from PostgreSQL.
-//
-// ⚠ ROUTE ORDER CRITICAL: Must appear BEFORE /:jobId and /:id param routes
-//   so Express matches the literal string "admin-stats" here, not as a jobId.
-//
-// Security chain: verifyToken → requireRole(['ADMIN']) → getAdminStats
-// =============================================================================
+/**
+ * GET /api/jobs/admin-stats
+ * Real-time platform metrics (total students, total jobs, total applications).
+ * Restricted strictly to ADMIN role.
+ */
 router.get(
   '/admin-stats',
   verifyToken,
   requireRole(['ADMIN']),
-  getAdminStats,
+  getAdminStats
 );
 
-// =============================================================================
-// GET /api/jobs/:jobId/applicants
-// =============================================================================
-// BUG FIX (Bug 3 + Bug 5): Fetches real Application records with joined
-// student profiles. Replaces the hardcoded mock applicants array in
-// RecruiterDashboard. Controller validates job ownership before returning data.
-//
-// Security chain: verifyToken → requireRole(['RECRUITER','ADMIN']) → getJobApplicants
-// =============================================================================
+// ============================================================================
+// 3. APPLICATION WORKFLOW & CANDIDATE REVIEW
+// ============================================================================
+
+/**
+ * GET /api/jobs/:jobId/applicants
+ * Retrieves all candidates who applied to a specific job posting,
+ * ranked by algorithmic match score descending.
+ */
 router.get(
   '/:jobId/applicants',
   verifyToken,
   requireRole(['RECRUITER', 'ADMIN']),
-  getJobApplicants,
+  getJobApplicants
 );
 
-// =============================================================================
-// PATCH /api/jobs/applications/:id/status
-// =============================================================================
-// Updates an applicant's status (PENDING, SHORTLISTED, REJECTED).
-// Automatically creates a Conversation and notifies candidate on SHORTLISTED.
-// Security chain: verifyToken → requireRole(['RECRUITER','ADMIN']) → updateApplicationStatus
-// =============================================================================
+/**
+ * PATCH /api/jobs/applications/:id/status
+ * Updates candidate application status (PENDING, SHORTLISTED, REJECTED).
+ * Shortlisting automatically provisions a 1-on-1 chat conversation and notifies student.
+ */
 router.patch(
   '/applications/:id/status',
   verifyToken,
   requireRole(['RECRUITER', 'ADMIN']),
-  updateApplicationStatus,
+  updateApplicationStatus
 );
 
-// =============================================================================
-// DELETE /api/jobs/:id
-// =============================================================================
-// Deletes a job listing. Protected to RECRUITER and ADMIN.
-// Controller enforces recruiters can only delete their own jobs (Bug 6).
-// =============================================================================
+// ============================================================================
+// 4. PARAMETERIZED JOB ACTIONS
+// ============================================================================
+
+/**
+ * GET /api/jobs/:id
+ * Retrieves a single job posting (Redis cache-aside backed).
+ */
+router.get(
+  '/:id',
+  verifyToken,
+  getJobById
+);
+
+/**
+ * PATCH /api/jobs/:id
+ * Updates a job posting and invalidates cached job feed entries.
+ * Restricted to the job owner or an ADMIN.
+ */
+router.patch(
+  '/:id',
+  verifyToken,
+  requireRole(['RECRUITER', 'ADMIN']),
+  updateJob
+);
+
+/**
+ * DELETE /api/jobs/:id
+ * Deletes a job posting and evicts stale cache records in Redis.
+ * Restricted to the job owner or an ADMIN.
+ */
 router.delete(
   '/:id',
   verifyToken,
   requireRole(['RECRUITER', 'ADMIN']),
-  deleteJob,
+  deleteJob
 );
 
 export default router;

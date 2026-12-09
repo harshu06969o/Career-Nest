@@ -1,13 +1,39 @@
 /**
- * Hybrid AI Matching Engine — Pure Local Computation.
- * Evaluates candidates against job requirements using a weighted algorithmic scoring model.
+ * @file matcher.service.ts
+ * @description In-Memory Candidate Matching & Scoring Engine.
+ *
+ * What is this engine?
+ * This service calculates the compatibility match score (0% to 100%) between
+ * a student's profile and a job posting's requirements.
+ *
+ * Algorithmic Efficiency ($O(1)$ in-memory execution):
+ *   - Runs entirely in Node.js RAM using pre-parsed database fields.
+ *   - Incurs ZERO external API calls, ZERO network latency, and ZERO costs.
+ *   - Can evaluate millions of candidate-job matches per second.
+ *
+ * The Scoring Formula:
+ *   Final Score = round(100 * (0.70 * Skill_Score + 0.15 * CGPA_Score + 0.15 * Experience_Score))
+ *
+ * Why Skill Recall instead of Jaccard Similarity?
+ *   - Jaccard Similarity = (Intersection) / (Union).
+ *     This formula penalizes students who know extra skills beyond what the job asked for!
+ *   - Skill Recall = (Intersection) / (Job Required Skills).
+ *     This measures how many of the required skills the student covers,
+ *     without penalizing them for learning extra technologies.
  */
 
 // =============================================================================
-// Input Contracts
+// Interfaces & Types
 // =============================================================================
+
 export interface StudentMatchInput {
   parsedSkills: string[];
+  cgpa: number;
+  experienceYears: number;
+}
+
+export interface PreparedStudentMatchInput {
+  skillSet: Set<string>;
   cgpa: number;
   experienceYears: number;
 }
@@ -18,173 +44,188 @@ export interface JobMatchInput {
   minExperience: number;
 }
 
+// Minimum match percentage required for a student to submit an application
+export const APPLY_THRESHOLD = 50;
+
+// Weight distribution (must sum to exactly 1.0)
+const WEIGHTS = {
+  SKILLS: 0.70,     // 70% of total score
+  CGPA: 0.15,       // 15% of total score (binary pass/fail)
+  EXPERIENCE: 0.15, // 15% of total score (proportional)
+} as const;
+
 // =============================================================================
-// Skill Alias Normalization Map
+// Skill Alias Normalization Dictionary
 // =============================================================================
-// Maps every known variant/acronym/shorthand to a single canonical lowercase
-// form. Applied to BOTH student skills and job required skills before the
-// set-intersection step so "dsa" == "data structures and algorithms" etc.
-// Add new entries here as new aliases are discovered — no LLM changes needed.
-// =============================================================================
+// Maps common shorthand, acronyms, and spelling variations to a canonical form.
+// Both candidate skills and job requirements pass through this map before comparison,
+// guaranteeing that "dsa" correctly matches "data structures and algorithms".
 const SKILL_ALIASES: Record<string, string> = {
-  // Acronyms → Full form
-  'dsa':                              'data structures and algorithms',
-  'data structures':                  'data structures and algorithms',
-  'data structure':                   'data structures and algorithms',
-  'algorithms':                       'data structures and algorithms',
-  'ds & algorithms':                  'data structures and algorithms',
-  'oop':                              'object-oriented programming',
-  'oops':                             'object-oriented programming',
-  'object oriented programming':      'object-oriented programming',
-  'object-oriented':                  'object-oriented programming',
-  'os':                               'operating system',
-  'operating systems':                'operating system',
-  'dbms':                             'database management system',
-  'database management':              'database management system',
-  'cn':                               'computer networks',
-  'computer networking':              'computer networks',
-  'networking':                       'computer networks',
-  'ml':                               'machine learning',
-  'dl':                               'deep learning',
-  'ai':                               'artificial intelligence',
-  'nlp':                              'natural language processing',
-  'cv':                               'computer vision',
-  'computer-vision':                  'computer vision',
-  'cicd':                             'ci cd',
-  'ci/cd':                            'ci cd',
-  'sdlc':                             'software development lifecycle',
-  'stl':                              'standard template library',
-  'orm':                              'orm',
-  'mvc':                              'mvc',
-  // REST API variants
-  'restapi':                          'rest api',
-  'rest apis':                        'rest api',
-  'restful':                          'rest api',
-  'restful api':                      'rest api',
-  'restful apis':                     'rest api',
-  'rest':                             'rest api',
-  'api':                              'rest api',
-  // Language shorthands
-  'js':                               'javascript',
-  'ts':                               'typescript',
-  // Framework/Library normalizations
-  'reactjs':                          'react',
-  'react.js':                         'react',
-  'vuejs':                            'vue.js',
-  'vue':                              'vue.js',
-  'angularjs':                        'angular',
-  'nodejs':                           'node.js',
-  'node js':                          'node.js',
-  'nextjs':                           'next.js',
-  'next js':                          'next.js',
-  'expressjs':                        'express',
-  'express.js':                       'express',
-  // Database normalizations
-  'postgres':                         'postgresql',
-  'mongo':                            'mongodb',
-  'mysql server':                     'mysql',
-  // Cloud/DevOps
-  'gcp':                              'google cloud platform',
-  'google cloud':                     'google cloud platform',
-  'k8s':                              'kubernetes',
-  'kube':                             'kubernetes',
-  // ML/Data Science
-  'sklearn':                          'scikit-learn',
-  'scikit learn':                     'scikit-learn',
-  'tensorflow':                       'tensorflow',
-  'tf':                               'tensorflow',
-  'pytorch':                          'pytorch',
-  'torch':                            'pytorch',
+  // Computer Science Core
+  'dsa':                         'data structures and algorithms',
+  'data structures':             'data structures and algorithms',
+  'data structure':              'data structures and algorithms',
+  'algorithms':                  'data structures and algorithms',
+  'ds & algorithms':             'data structures and algorithms',
+  'oop':                         'object-oriented programming',
+  'oops':                        'object-oriented programming',
+  'object oriented programming': 'object-oriented programming',
+  'object-oriented':             'object-oriented programming',
+  'os':                          'operating system',
+  'operating systems':           'operating system',
+  'dbms':                        'database management system',
+  'database management':         'database management system',
+  'cn':                          'computer networks',
+  'computer networking':         'computer networks',
+  'networking':                  'computer networks',
+
+  // Machine Learning & AI
+  'ml':                          'machine learning',
+  'dl':                          'deep learning',
+  'ai':                          'artificial intelligence',
+  'nlp':                         'natural language processing',
+  'cv':                          'computer vision',
+  'computer-vision':             'computer vision',
+
+  // DevOps & Software Engineering
+  'cicd':                        'ci cd',
+  'ci/cd':                       'ci cd',
+  'sdlc':                        'software development lifecycle',
+  'stl':                         'standard template library',
+  'orm':                         'orm',
+  'mvc':                         'mvc',
+
+  // API Technologies
+  'restapi':                     'rest api',
+  'rest apis':                   'rest api',
+  'restful':                     'rest api',
+  'restful api':                 'rest api',
+  'restful apis':                'rest api',
+  'rest':                        'rest api',
+  'api':                         'rest api',
+
+  // Programming Languages
+  'js':                          'javascript',
+  'ts':                          'typescript',
+
+  // Web Frameworks
+  'reactjs':                     'react',
+  'react.js':                    'react',
+  'vuejs':                       'vue.js',
+  'vue':                         'vue.js',
+  'angularjs':                   'angular',
+  'nodejs':                      'node.js',
+  'node js':                     'node.js',
+  'nextjs':                      'next.js',
+  'next js':                     'next.js',
+  'expressjs':                   'express',
+  'express.js':                  'express',
+
+  // Databases
+  'postgres':                    'postgresql',
+  'mongo':                       'mongodb',
+  'mysql server':                'mysql',
+
+  // Cloud & Containers
+  'gcp':                         'google cloud platform',
+  'google cloud':                'google cloud platform',
+  'k8s':                         'kubernetes',
+  'kube':                        'kubernetes',
+
+  // Data Science Packages
+  'sklearn':                     'scikit-learn',
+  'scikit learn':                'scikit-learn',
+  'tensorflow':                  'tensorflow',
+  'tf':                          'tensorflow',
+  'pytorch':                     'pytorch',
+  'torch':                       'pytorch',
 };
 
 /**
- * Normalizes a skill string to its canonical lowercase form using the alias map.
- * Falls back to the already-lowercased trimmed value if no alias is found.
+ * Normalizes a skill string into its canonical lowercase representation.
  */
-function normalizeSkill(s: string): string {
-  const lower = s.toLowerCase().trim();
-  return SKILL_ALIASES[lower] ?? lower;
+function normalizeSkill(skill: string): string {
+  const cleaned = skill.toLowerCase().trim();
+  return SKILL_ALIASES[cleaned] ?? cleaned;
 }
 
 // =============================================================================
-// Scoring Weights — must sum to exactly 1.0
+// Match Calculation Function
 // =============================================================================
-const WEIGHTS = {
-  CGPA:       0.15, // Binary hard filter — pass/fail
-  EXPERIENCE: 0.15, // Proportional soft filter — capped at 1.0
-  SKILLS:     0.70, // Jaccard similarity — continuous 0→1
-} as const;
-
-// Minimum score (0–100) a student must reach to be eligible to apply.
-// Exported so the controller and any future UI config can reference it.
-export const APPLY_THRESHOLD = 50;
 
 /**
- * Calculates a match score between a candidate's profile and a job's requirements.
- *
- * @param {StudentMatchInput} student - The parsed profile metrics of the candidate.
- * @param {JobMatchInput} job - The structured hiring requirements.
- * @returns {number} An integer representing the match percentage (0–100).
- *
- * @architecture
- * O(1) Algorithmic Efficiency: Executes in-process using pre-parsed DB payloads. No I/O 
- * or side effects, making it deterministic and safe for high-frequency tight-loop execution.
+ * Pre-normalizes a student's skill list into a canonical Set once,
+ * avoiding repeated normalization when scoring one student against many jobs.
  */
-export function calculateMatchScore(
-  student: StudentMatchInput,
+export function prepareStudentMatcher(student: StudentMatchInput): PreparedStudentMatchInput {
+  return {
+    skillSet: new Set(
+      student.parsedSkills
+        .map(normalizeSkill)
+        .filter((s) => s.length > 0)
+    ),
+    cgpa: Number.isFinite(student.cgpa) ? student.cgpa : 0,
+    experienceYears: Number.isFinite(student.experienceYears) ? Math.max(student.experienceYears, 0) : 0,
+  };
+}
+
+/**
+ * Computes an integer match score between 0 and 100 from a pre-normalized student profile.
+ */
+export function calculateMatchScoreFromPrepared(
+  student: PreparedStudentMatchInput,
   job: JobMatchInput,
 ): number {
+  // ── 1. CGPA Weighted Component Score (0.0 or 1.0) ───────────────────────────
+  const meetsCgpaRequirement = job.minCgpa <= 0 || student.cgpa >= job.minCgpa;
+  const cgpaScore = meetsCgpaRequirement ? 1.0 : 0.0;
 
-  // ── 1. CGPA Score (0 or 1, binary) ──────────────────────────────────────
-  const cgpaScore =
-    job.minCgpa === 0 || student.cgpa >= job.minCgpa ? 1.0 : 0.0;
-
-  // ── 2. Experience Score (0→1, proportional, capped at 1.0) ──────────────
-  const expScore =
-    job.minExperience === 0
-      ? 1.0
-      : Math.min(student.experienceYears / job.minExperience, 1.0);
-
-  // ── 3. Jaccard Skill Similarity (0→1, continuous) ───────────────────────
-  const studentSkillSet = new Set(
-    student.parsedSkills
-      .map((s) => normalizeSkill(s))  // Normalize aliases before comparison
-      .filter((s) => s.length > 0),
-  );
-
-  const jobSkillSet = new Set(
-    job.requiredSkills
-      .map((s) => normalizeSkill(s))  // Normalize aliases before comparison
-      .filter((s) => s.length > 0),
-  );
-
-  let jaccardScore: number;
-
-  if (jobSkillSet.size === 0) {
-    // No specific skills required → anyone qualifies for the skill component.
-    // A job with no skill requirements should not penalise students.
-    jaccardScore = 1.0;
-  } else if (studentSkillSet.size === 0) {
-    // Student has no parsed skills yet (resume not uploaded/parsed).
-    // Cannot grant any skill credit.
-    jaccardScore = 0.0;
-  } else {
-    // Count skills present in both sets
-    const intersectionSize = [...studentSkillSet].filter((s) =>
-      jobSkillSet.has(s),
-    ).length;
-
-    // We shouldn't penalize students for having MORE skills than required.
-    // Instead of Jaccard (Intersection / Union), we use Recall (Intersection / Required).
-    jaccardScore = intersectionSize / jobSkillSet.size;
+  // ── 2. Experience Weighted Component Score (0.0 to 1.0) ─────────────────────
+  let expScore = 1.0;
+  if (job.minExperience > 0) {
+    expScore = Math.min(Math.max(student.experienceYears, 0) / job.minExperience, 1.0);
   }
 
-  // ── 4. Weighted Total ────────────────────────────────────────────────────
-  const rawScore =
-    cgpaScore   * WEIGHTS.CGPA       +   // 0–0.15
-    expScore    * WEIGHTS.EXPERIENCE  +   // 0–0.15
-    jaccardScore * WEIGHTS.SKILLS;        // 0–0.70
+  // ── 3. Skill Recall Score (0.0 to 1.0) ──────────────────────────────────────
+  const jobSkillSet = new Set(
+    job.requiredSkills
+      .map(normalizeSkill)
+      .filter((s) => s.length > 0)
+  );
 
-  // Clamp and round to nearest integer percentage (0–100)
-  return Math.round(Math.min(Math.max(rawScore, 0), 1) * 100);
+  let skillRecallScore = 0.0;
+
+  if (jobSkillSet.size === 0) {
+    skillRecallScore = 1.0;
+  } else if (student.skillSet.size === 0) {
+    skillRecallScore = 0.0;
+  } else {
+    let matchedSkillsCount = 0;
+    for (const requiredSkill of jobSkillSet) {
+      if (student.skillSet.has(requiredSkill)) {
+        matchedSkillsCount++;
+      }
+    }
+    skillRecallScore = matchedSkillsCount / jobSkillSet.size;
+  }
+
+  // ── 4. Weighted Total Calculation ───────────────────────────────────────────
+  const rawScore =
+    cgpaScore * WEIGHTS.CGPA +
+    expScore * WEIGHTS.EXPERIENCE +
+    skillRecallScore * WEIGHTS.SKILLS;
+
+  const clampedScore = Math.min(Math.max(rawScore, 0.0), 1.0);
+  return Math.round(clampedScore * 100);
+}
+
+/**
+ * Computes an integer match score between 0 and 100.
+ *
+ * @param student - Student profile metrics (skills, CGPA, experience).
+ * @param job - Job criteria (required skills, min CGPA, min experience).
+ * @returns Integer percentage between 0 and 100.
+ */
+export function calculateMatchScore(student: StudentMatchInput, job: JobMatchInput): number {
+  return calculateMatchScoreFromPrepared(prepareStudentMatcher(student), job);
 }

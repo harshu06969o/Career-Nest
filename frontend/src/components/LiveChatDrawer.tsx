@@ -1,8 +1,39 @@
 /**
- * @file LiveChatDrawer.tsx
- * @description Real-Time 1-on-1 Recruiter ↔ Candidate Messaging Drawer.
- * Built with Socket.io streaming, typing wave relays, optimistic message delivery,
- * double checkmark read receipts, presence monitoring, date grouping, and auto-URL parsing.
+ * ============================================================================
+ * REAL-TIME 1-ON-1 LIVE CHAT DRAWER (LiveChatDrawer.tsx)
+ * ============================================================================
+ * 
+ * WHAT THIS FILE DOES:
+ * - Implements a full-featured real-time slide-out messaging drawer between
+ *   Recruiters and Shortlisted Candidates.
+ * - Operates in two distinct UI modes:
+ *   1. Inbox List View: Displays all active conversations, recent message previews,
+ *      online status dots, and unread counters.
+ *   2. Active Chat Room View: Displays chronological message history, real-time
+ *      typing waves, read receipts (single check = sent, double blue check = read),
+ *      quick-response template chips, and message input.
+ * - Automatically parses and renders clickable hyperlinks in chat messages.
+ * 
+ * ARCHITECTURAL CONCEPTS:
+ * 1. Room-Based Socket Routing:
+ *    - When a conversation opens, the client emits `chat:join` to subscribe to
+ *      `conversation:<id>`. When exiting, it emits `chat:leave`.
+ * 2. Typing Indicators:
+ *    - Listens to `onChange` events and debounces a `chat:typing` emission with a
+ *      1.5-second reset timer.
+ * 3. Read Receipts:
+ *    - When viewing messages, emits `chat:mark_read`, updating message state in DB
+ *      and broadcasting read receipts to the sender.
+ * 4. Acoustic Notifications:
+ *    - Plays an audio chime (`playNotificationChime()`) when a message arrives from
+ *      the other participant.
+ * 
+ * CONNECTS TO:
+ * - Axios Client (`../lib/axios.ts`): REST endpoints (`/chat/conversations`, `/chat/conversations/:id/messages`)
+ * - Socket Client (`../lib/socket.ts`): Real-time WebSocket connection
+ * - Auth Store (`../store/authStore.ts`): Current user metadata
+ * - Notification Bell (`./NotificationBell.tsx`): Audio chime synthesis
+ * ============================================================================
  */
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
@@ -20,30 +51,26 @@ import {
   FileText,
   Smile,
   ShieldCheck,
+  Clock,
+  AlertCircle,
 } from 'lucide-react';
 import api from '../lib/axios';
 import { getSocket } from '../lib/socket';
 import { useAuthStore } from '../store/authStore';
 import { playNotificationChime } from './NotificationBell';
+import {
+  createOptimisticMessage,
+  upsertReconciledMessage,
+  markOptimisticMessageFailed,
+  markOptimisticMessageRetrying,
+  reconcileScopedHistoryFetch,
+  reconcileScopedHttpSuccess,
+  reconcileScopedHttpFailure,
+  type ChatSender,
+  type ChatMessage,
+} from './chatMessageUtils';
 
-export interface ChatSender {
-  id: string;
-  email: string;
-  role: 'STUDENT' | 'RECRUITER' | 'ADMIN';
-  studentProfile?: { firstName: string; lastName: string } | null;
-  recruiterProfile?: { companyName: string; designation: string } | null;
-}
-
-export interface ChatMessage {
-  id: string;
-  conversationId: string;
-  senderId: string;
-  content: string;
-  isRead: boolean;
-  readAt?: string | null;
-  createdAt: string;
-  sender?: ChatSender;
-}
+export type { ChatSender, ChatMessage };
 
 export interface ConversationItem {
   id: string;
@@ -79,16 +106,23 @@ export interface ConversationItem {
   _count: { messages: number };
 }
 
-interface Props {
+interface LiveChatDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   initialConversationId?: string | null;
 }
 
-// Format message content with clickable URLs
+// ============================================================================
+// HELPER UTILITIES
+// ============================================================================
+
+/**
+ * Parses message text and converts HTTP/HTTPS URLs into safe, clickable hyperlinks.
+ */
 function renderMessageContent(content: string) {
   const urlRegex = /(https?:\/\/[^\s]+)/g;
   const parts = content.split(urlRegex);
+
   return parts.map((part, idx) => {
     if (urlRegex.test(part)) {
       return (
@@ -108,63 +142,123 @@ function renderMessageContent(content: string) {
   });
 }
 
-// Group date separators
+/**
+ * Groups messages under user-friendly date badges ('Today', 'Yesterday', or full date).
+ */
 function formatDateSeparator(dateStr: string): string {
-  const d = new Date(dateStr);
+  const messageDate = new Date(dateStr);
   const today = new Date();
-  if (d.toDateString() === today.toDateString()) {
+
+  if (messageDate.toDateString() === today.toDateString()) {
     return 'Today';
   }
+
   const yesterday = new Date();
   yesterday.setDate(today.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) {
+
+  if (messageDate.toDateString() === yesterday.toDateString()) {
     return 'Yesterday';
   }
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+  return messageDate.toLocaleDateString(undefined, { 
+    month: 'short', 
+    day: 'numeric', 
+    year: 'numeric' 
+  });
 }
 
 const QUICK_EMOJIS = ['👍', '🤝', '🎯', '🎉', '📅', '🚀', '💡'];
 
-export default function LiveChatDrawer({ isOpen, onClose, initialConversationId }: Props) {
+// ============================================================================
+// MAIN COMPONENT
+// ============================================================================
+
+export default function LiveChatDrawer({ 
+  isOpen, 
+  onClose, 
+  initialConversationId 
+}: LiveChatDrawerProps) {
   const currentUserId = useAuthStore((s) => s.user?.userId);
   const currentUserRole = useAuthStore((s) => s.user?.role);
 
+  // Component State
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [loadingConv, setLoadingConv] = useState(false);
   const [loadingMsg, setLoadingMsg] = useState(false);
-  const [sending, setSending] = useState(false);
   const [peerTyping, setPeerTyping] = useState<boolean>(false);
   const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
 
+  // References for scrolling, typing debouncing, active conversation tracking, and presence cleanup
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const subscribedPeersRef = useRef<Set<string>>(new Set());
+  const activeConvIdRef = useRef<string | null>(null);
+  const pendingDraftsByConvRef = useRef<Map<string, ChatMessage[]>>(new Map());
 
-  // Auto scroll to bottom
+  // Always keep activeConvIdRef synchronized with currently visible active conversation
+  activeConvIdRef.current = isOpen ? activeConvId : null;
+
+  const queryAuthorizedPresence = (peerIds: string[]) => {
+    const cleanIds = Array.from(new Set(peerIds.filter(Boolean)));
+    if (cleanIds.length === 0) return;
+
+    const socket = getSocket();
+    socket.emit(
+      'presence:query',
+      { userIds: cleanIds },
+      (res: Record<string, boolean> | { ok: false; error: string }) => {
+        if (!res || 'error' in res) return;
+        for (const id of cleanIds) subscribedPeersRef.current.add(id);
+        setOnlineUsers((prev) => {
+          const next = new Set(prev);
+          for (const [id, isOnline] of Object.entries(res)) {
+            if (isOnline) next.add(id);
+            else next.delete(id);
+          }
+          return next;
+        });
+      }
+    );
+  };
+
+  /**
+   * Smoothly scrolls message viewport to the latest message.
+   */
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     messagesEndRef.current?.scrollIntoView({ behavior });
   };
 
-  // Fetch all conversations for current user
+  /**
+   * Fetches all conversation channels for current user.
+   */
   const fetchConversations = async () => {
     try {
       setLoadingConv(true);
       const res = await api.get<{ success: boolean; data: ConversationItem[] }>('/chat/conversations');
       if (res.data.success) {
         setConversations(res.data.data);
+
+        // Query & subscribe to live presence only for active conversation peers
+        const peerIds = res.data.data.map((c) =>
+          currentUserRole === 'STUDENT' ? c.recruiterId : c.studentId
+        );
+        queryAuthorizedPresence(peerIds);
       }
-    } catch (err) {
-      console.warn('[LiveChatDrawer] Failed to fetch conversations:', err);
+    } catch (error) {
+      console.warn('[LiveChatDrawer] Failed to fetch conversations:', error);
     } finally {
       setLoadingConv(false);
     }
   };
 
-  // Fetch single conversation details if not yet in state
+  /**
+   * Fetches metadata for a single specific conversation channel.
+   */
   const fetchSingleConversation = async (convId: string) => {
     try {
       const res = await api.get<{ success: boolean; data: ConversationItem }>(`/chat/conversations/${convId}`);
@@ -176,28 +270,61 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
           return [res.data.data, ...prev];
         });
       }
-    } catch (err) {
-      console.warn('[LiveChatDrawer] Failed to fetch single conversation:', err);
+    } catch (error) {
+      console.warn('[LiveChatDrawer] Failed to fetch single conversation:', error);
     }
   };
 
-  // Fetch messages for active conversation
+  /**
+   * Fetches message history for the active conversation, scoped strictly by conversationId
+   * so stale responses after a rapid conversation switch never overwrite the current view.
+   */
   const fetchMessages = async (convId: string) => {
     try {
       setLoadingMsg(true);
       const res = await api.get<{ success: boolean; data: ChatMessage[] }>(`/chat/conversations/${convId}/messages`);
-      if (res.data.success) {
-        setMessages(res.data.data);
+      if (res.data.success && activeConvIdRef.current === convId) {
+        const storedPending = pendingDraftsByConvRef.current.get(convId) ?? [];
+        const mergedPending = storedPending.filter((d) => d.conversationId === convId);
+
+        setMessages((prev) => {
+          const prevSameConvPending = prev.filter(
+            (m) =>
+              m.conversationId === convId && (m.status === 'sending' || m.status === 'failed'),
+          );
+          const candidatePending =
+            prevSameConvPending.length > 0 ? prevSameConvPending : mergedPending;
+
+          const reconciled = reconcileScopedHistoryFetch({
+            requestConvId: convId,
+            activeConvId: activeConvIdRef.current,
+            serverMessages: res.data.data,
+            currentDisplayedMessages: candidatePending,
+          });
+
+          const stillPending = reconciled.filter(
+            (m) =>
+              m.conversationId === convId && (m.status === 'sending' || m.status === 'failed'),
+          );
+          if (stillPending.length > 0) {
+            pendingDraftsByConvRef.current.set(convId, stillPending);
+          } else {
+            pendingDraftsByConvRef.current.delete(convId);
+          }
+          return reconciled;
+        });
         setTimeout(() => scrollToBottom('auto'), 80);
       }
-    } catch (err) {
-      console.warn('[LiveChatDrawer] Failed to load messages:', err);
+    } catch (error) {
+      console.warn('[LiveChatDrawer] Failed to load messages:', error);
     } finally {
-      setLoadingMsg(false);
+      if (activeConvIdRef.current === convId) {
+        setLoadingMsg(false);
+      }
     }
   };
 
-  // Initial load when opened
+  // Initial mount load and drawer-close presence cleanup
   useEffect(() => {
     if (isOpen) {
       void fetchConversations();
@@ -205,48 +332,104 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
         setActiveConvId(initialConversationId);
         void fetchSingleConversation(initialConversationId);
       }
+      return undefined;
     }
+
+    // Drawer closed: unsubscribe active presence rooms cleanly
+    if (subscribedPeersRef.current.size > 0) {
+      const socket = getSocket();
+      socket.emit('presence:unsubscribe', {
+        userIds: Array.from(subscribedPeersRef.current),
+      });
+      subscribedPeersRef.current.clear();
+    }
+    return undefined;
   }, [isOpen, initialConversationId]);
 
-  // When active conversation changes, load messages, join room & auto-focus input
+  // Ensure presence subscriptions clean up on full unmount too
   useEffect(() => {
-    if (!activeConvId) {
-      setMessages([]);
-      return;
+    return () => {
+      if (subscribedPeersRef.current.size > 0) {
+        const socket = getSocket();
+        socket.emit('presence:unsubscribe', {
+          userIds: Array.from(subscribedPeersRef.current),
+        });
+        subscribedPeersRef.current.clear();
+      }
+    };
+  }, []);
+
+  // When active conversation changes or drawer closes: join/rejoin Socket room and cleanup on leave
+  useEffect(() => {
+    if (!isOpen || !activeConvId) {
+      activeConvIdRef.current = null;
+      setPeerTyping(false);
+      if (!activeConvId) setMessages([]);
+      return undefined;
     }
 
-    void fetchMessages(activeConvId);
+    const convId = activeConvId;
+    activeConvIdRef.current = convId;
+    setPeerTyping(false);
+    // Immediately reset view to only pending drafts belonging to this conversation
+    setMessages(pendingDraftsByConvRef.current.get(convId) ?? []);
 
-    // If conversation not in list, fetch it
-    if (!conversations.some((c) => c.id === activeConvId)) {
-      void fetchSingleConversation(activeConvId);
+    void fetchMessages(convId);
+
+    if (!conversations.some((c) => c.id === convId)) {
+      void fetchSingleConversation(convId);
     }
 
     const socket = getSocket();
-    socket.emit('chat:join', { conversationId: activeConvId });
-    socket.emit('chat:mark_read', { conversationId: activeConvId });
+    const joinAndSyncRoom = () => {
+      if (activeConvIdRef.current !== convId) return;
+      socket.emit('chat:join', { conversationId: convId }, (ack?: { ok: boolean }) => {
+        if (ack?.ok !== false && activeConvIdRef.current === convId) {
+          socket.emit('chat:mark_read', { conversationId: convId });
+        }
+      });
+    };
 
-    // Mark unread count as 0 locally
+    const handleReconnectSync = () => {
+      if (activeConvIdRef.current !== convId) return;
+      joinAndSyncRoom();
+      void fetchMessages(convId);
+      if (subscribedPeersRef.current.size > 0) {
+        queryAuthorizedPresence(Array.from(subscribedPeersRef.current));
+      }
+    };
+
+    joinAndSyncRoom();
+    socket.on('connect', handleReconnectSync);
+
+    // Clear local unread badge count for this channel
     setConversations((prev) =>
-      prev.map((c) => (c.id === activeConvId ? { ...c, _count: { messages: 0 } } : c)),
+      prev.map((c) => (c.id === convId ? { ...c, _count: { messages: 0 } } : c))
     );
 
     setTimeout(() => inputRef.current?.focus(), 150);
 
     return () => {
-      socket.emit('chat:leave', { conversationId: activeConvId });
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+        typingTimeoutRef.current = null;
+      }
+      socket.off('connect', handleReconnectSync);
+      socket.emit('chat:leave', { conversationId: convId });
     };
-  }, [activeConvId]);
+  }, [isOpen, activeConvId]);
 
-  // Active conversation metadata
+  // Derive conversation metadata
   const currentConversation = useMemo(
     () => conversations.find((c) => c.id === activeConvId),
-    [conversations, activeConvId],
+    [conversations, activeConvId]
   );
 
+  // Derive peer (other party) display details
   const peerDetails = useMemo(() => {
     if (!currentConversation) return null;
     const isStudent = currentUserRole === 'STUDENT';
+
     if (isStudent) {
       const recruiterName =
         currentConversation.application.job.recruiter.recruiterProfile?.companyName ??
@@ -254,6 +437,7 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
       const subtitle = currentConversation.application.job.title;
       const peerId = currentConversation.recruiterId;
       const matchScore = currentConversation.application.matchScore;
+
       return {
         name: recruiterName,
         subtitle,
@@ -270,6 +454,7 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
       const peerId = currentConversation.studentId;
       const matchScore = currentConversation.application.matchScore;
       const resumeUrl = currentConversation.application.student.resumeUrl;
+
       return {
         name: studentName,
         subtitle,
@@ -281,37 +466,43 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
     }
   }, [currentConversation, currentUserRole, onlineUsers]);
 
-  // Query presence immediately when peerId is discovered
+  // Query online presence of the other party cleanly
   useEffect(() => {
-    if (!peerDetails?.peerId) return;
-    const socket = getSocket();
-    socket.emit('presence:query', { userIds: [peerDetails.peerId] }, (res: Record<string, boolean>) => {
-      if (res && res[peerDetails.peerId]) {
-        setOnlineUsers((prev) => new Set(prev).add(peerDetails.peerId));
-      }
-    });
-  }, [peerDetails?.peerId]);
+    if (!isOpen || !peerDetails?.peerId) return;
+    queryAuthorizedPresence([peerDetails.peerId]);
+  }, [isOpen, peerDetails?.peerId]);
 
-  // Socket event listeners for real-time messages & typing & presence
+  // Real-time Socket.io event subscriptions
   useEffect(() => {
     const socket = getSocket();
 
     const handleNewMessage = (msg: ChatMessage) => {
-      if (msg.conversationId === activeConvId) {
-        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      const msgTempId = msg.tempId ?? msg.clientMsgId ?? undefined;
+      const existingDrafts = pendingDraftsByConvRef.current.get(msg.conversationId);
+      if (existingDrafts && existingDrafts.length > 0) {
+        const remaining = existingDrafts.filter(
+          (d) => d.id !== msg.id && (msgTempId === undefined || (d.tempId !== msgTempId && d.id !== msgTempId)),
+        );
+        if (remaining.length > 0) pendingDraftsByConvRef.current.set(msg.conversationId, remaining);
+        else pendingDraftsByConvRef.current.delete(msg.conversationId);
+      }
+
+      if (msg.conversationId === activeConvIdRef.current) {
+        setMessages((prev) => upsertReconciledMessage(prev, msg));
         scrollToBottom('smooth');
+
         if (msg.senderId !== currentUserId) {
           playNotificationChime();
-          socket.emit('chat:mark_read', { conversationId: activeConvId });
+          socket.emit('chat:mark_read', { conversationId: msg.conversationId });
         }
       } else {
-        // Increment unread count in conversations list
+        // Increment unread badge in inbox list
         setConversations((prev) =>
           prev.map((c) =>
             c.id === msg.conversationId
               ? { ...c, messages: [msg], _count: { messages: (c._count?.messages ?? 0) + 1 } }
-              : c,
-          ),
+              : c
+          )
         );
         if (msg.senderId !== currentUserId) {
           playNotificationChime();
@@ -320,17 +511,17 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
     };
 
     const handlePeerTyping = (data: { conversationId: string; userId: string; isTyping: boolean }) => {
-      if (data.conversationId === activeConvId && data.userId !== currentUserId) {
+      if (data.conversationId === activeConvIdRef.current && data.userId !== currentUserId) {
         setPeerTyping(data.isTyping);
       }
     };
 
     const handleReadReceipt = (data: { conversationId: string; readBy: string; readAt: string }) => {
-      if (data.conversationId === activeConvId) {
+      if (data.conversationId === activeConvIdRef.current) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.senderId === currentUserId ? { ...m, isRead: true, readAt: data.readAt } : m,
-          ),
+            m.senderId === currentUserId ? { ...m, isRead: true, readAt: data.readAt } : m
+          )
         );
       }
     };
@@ -357,7 +548,9 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
     };
   }, [activeConvId, currentUserId]);
 
-  // Handle typing debounce
+  /**
+   * Handles user input with debounced typing indicator broadcast.
+   */
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setInputValue(e.target.value);
     if (!activeConvId) return;
@@ -371,30 +564,103 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
     }, 1500);
   };
 
-  // Send message
-  const handleSendMessage = async (customContent?: string) => {
+  /**
+   * Optimistic UI message dispatch with tempId reconciliation, conversation scoping,
+   * and idempotent retry handling.
+   */
+  const handleSendMessage = async (customContent?: string, retryTempId?: string) => {
     const textToSend = (customContent ?? inputValue).trim();
-    if (!textToSend || !activeConvId || sending) return;
+    const targetConvId = activeConvIdRef.current ?? activeConvId;
+    if (!textToSend || !targetConvId || !currentUserId) return;
 
-    setSending(true);
+    const tempId =
+      retryTempId ??
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `temp-${crypto.randomUUID()}`
+        : `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+    // 1. Immediately clear input and render optimistic bubble prior to network flight
+    if (!customContent && !retryTempId) setInputValue('');
+    setShowEmojiPicker(false);
+
+    const socket = getSocket();
+    socket.emit('chat:typing', { conversationId: targetConvId, isTyping: false });
+
+    const existingConvDrafts = pendingDraftsByConvRef.current.get(targetConvId) ?? [];
+    const nextDrafts = retryTempId
+      ? markOptimisticMessageRetrying(existingConvDrafts, retryTempId)
+      : [
+          ...existingConvDrafts,
+          createOptimisticMessage({
+            tempId,
+            conversationId: targetConvId,
+            senderId: currentUserId,
+            content: textToSend,
+          }),
+        ];
+    pendingDraftsByConvRef.current.set(targetConvId, nextDrafts);
+
+    if (activeConvIdRef.current === targetConvId) {
+      setMessages((prev) =>
+        retryTempId
+          ? markOptimisticMessageRetrying(prev, retryTempId)
+          : [
+              ...prev,
+              createOptimisticMessage({
+                tempId,
+                conversationId: targetConvId,
+                senderId: currentUserId,
+                content: textToSend,
+              }),
+            ]
+      );
+      setTimeout(() => scrollToBottom('smooth'), 10);
+    }
+
+    // 2. Persist via REST API and reconcile tempId -> real DB record strictly within targetConvId
     try {
       const res = await api.post<{ success: boolean; data: ChatMessage }>(
-        `/chat/conversations/${activeConvId}/messages`,
-        { content: textToSend },
+        `/chat/conversations/${targetConvId}/messages`,
+        { content: textToSend, tempId }
       );
-      if (res.data.success) {
-        if (!customContent) setInputValue('');
-        setShowEmojiPicker(false);
-        const socket = getSocket();
-        socket.emit('chat:typing', { conversationId: activeConvId, isTyping: false });
-        // The message will also arrive via socket, but if not yet appended, append it:
-        setMessages((prev) => (prev.some((m) => m.id === res.data.data.id) ? prev : [...prev, res.data.data]));
-        setTimeout(() => scrollToBottom('smooth'), 50);
+
+      if (res.data.success && res.data.data) {
+        const persisted = res.data.data;
+        const drafts = pendingDraftsByConvRef.current.get(targetConvId) ?? [];
+        const remaining = drafts.filter(
+          (d) => d.id !== persisted.id && d.tempId !== tempId && d.id !== tempId,
+        );
+        if (remaining.length > 0) pendingDraftsByConvRef.current.set(targetConvId, remaining);
+        else pendingDraftsByConvRef.current.delete(targetConvId);
+
+        setMessages((prev) =>
+          reconcileScopedHttpSuccess({
+            requestConvId: targetConvId,
+            activeConvId: activeConvIdRef.current,
+            persistedMessage: persisted,
+            currentDisplayedMessages: prev,
+          })
+        );
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === targetConvId ? { ...c, messages: [persisted] } : c
+          )
+        );
       }
-    } catch (err) {
-      console.error('[LiveChatDrawer] Error sending message:', err);
-    } finally {
-      setSending(false);
+    } catch (error) {
+      console.error('[LiveChatDrawer] Error sending message:', error);
+      const drafts = pendingDraftsByConvRef.current.get(targetConvId) ?? [];
+      const updatedDrafts = markOptimisticMessageFailed(drafts, tempId);
+      if (updatedDrafts.length > 0) pendingDraftsByConvRef.current.set(targetConvId, updatedDrafts);
+
+      setMessages((prev) =>
+        reconcileScopedHttpFailure({
+          requestConvId: targetConvId,
+          activeConvId: activeConvIdRef.current,
+          tempId,
+          currentDisplayedMessages: prev,
+        })
+      );
     }
   };
 
@@ -405,12 +671,13 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
     }
   };
 
-  // Messages grouped with date markers
+  // Group messages chronologically with date headers
   const messageGroups = useMemo(() => {
     const groups: { date: string; items: ChatMessage[] }[] = [];
     messages.forEach((msg) => {
       const dateKey = formatDateSeparator(msg.createdAt);
       const lastGroup = groups[groups.length - 1];
+
       if (lastGroup && lastGroup.date === dateKey) {
         lastGroup.items.push(msg);
       } else {
@@ -424,18 +691,18 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden flex justify-end">
-      {/* Backdrop */}
+      {/* Translucent Backdrop */}
       <div
         className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm transition-opacity animate-in fade-in duration-200"
         onClick={onClose}
       />
 
-      {/* Drawer Container */}
+      {/* Main Drawer Panel */}
       <div
         className="relative w-full max-w-lg bg-slate-900 border-l border-slate-800 shadow-2xl flex flex-col h-full z-10 animate-in slide-in-from-right duration-300"
         style={{ boxShadow: '-12px 0 40px -5px rgba(0,0,0,0.8)' }}
       >
-        {/* Drawer Header */}
+        {/* Header */}
         <div className="p-4 border-b border-slate-800/90 bg-slate-900/95 backdrop-blur-md flex items-center justify-between">
           <div className="flex items-center gap-3 min-w-0">
             {activeConvId && (
@@ -481,7 +748,10 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
                 </div>
               ) : (
                 <div>
-                  <h2 className="font-bold text-white text-base flex items-center gap-2" style={{ fontFamily: 'Plus Jakarta Sans, Inter, sans-serif' }}>
+                  <h2 
+                    className="font-bold text-white text-base flex items-center gap-2" 
+                    style={{ fontFamily: 'Plus Jakarta Sans, Inter, sans-serif' }}
+                  >
                     <MessageSquare size={17} className="text-indigo-400" />
                     Messages
                   </h2>
@@ -516,14 +786,15 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
           </div>
         </div>
 
-        {/* Content Body */}
+        {/* ================================================================== */}
+        {/* VIEW 1: CONVERSATIONS INBOX LIST                                   */}
+        {/* ================================================================== */}
         {!activeConvId ? (
-          /* Conversation List */
           <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60 p-2">
             {loadingConv ? (
               <div className="py-20 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
                 <span className="w-5 h-5 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-                <span>Syncing conversations…</span>
+                <span>Syncing conversations...</span>
               </div>
             ) : conversations.length === 0 ? (
               <div className="py-24 text-center px-6 animate-in fade-in duration-300">
@@ -592,9 +863,11 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
             )}
           </div>
         ) : (
-          /* Active Chat Room View */
+          /* ================================================================ */
+          /* VIEW 2: ACTIVE 1-ON-1 CHAT STREAM                                 */
+          /* ================================================================ */
           <div className="flex-1 flex flex-col min-h-0 bg-slate-950/40">
-            {/* Quick Chips for fast professional interaction */}
+            {/* Quick Response Suggestion Chips */}
             <div className="px-4 py-2 bg-slate-900/60 border-b border-slate-800/60 flex items-center gap-2 overflow-x-auto no-scrollbar">
               <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider flex items-center gap-1 flex-shrink-0">
                 <Sparkles size={11} className="text-indigo-400" />
@@ -625,12 +898,12 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
               ))}
             </div>
 
-            {/* Messages Stream */}
+            {/* Message Stream */}
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
               {loadingMsg ? (
                 <div className="py-16 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
                   <span className="w-5 h-5 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-                  <span>Connecting to secure chat channel…</span>
+                  <span>Connecting to secure chat channel...</span>
                 </div>
               ) : messages.length === 0 ? (
                 <div className="py-20 text-center animate-in fade-in duration-300">
@@ -645,13 +918,14 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
               ) : (
                 messageGroups.map((group, gIdx) => (
                   <div key={gIdx} className="space-y-3">
-                    {/* Date Divider */}
+                    {/* Date Badge */}
                     <div className="flex items-center justify-center my-3">
                       <span className="px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700/60 text-[10px] font-semibold text-slate-400 uppercase tracking-wider shadow-sm">
                         {group.date}
                       </span>
                     </div>
 
+                    {/* Grouped Messages */}
                     {group.items.map((msg) => {
                       const isMine = msg.senderId === currentUserId;
                       const time = new Date(msg.createdAt).toLocaleTimeString([], {
@@ -660,11 +934,15 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
                       });
 
                       return (
-                        <div key={msg.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                        <div key={msg.tempId ?? msg.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                           <div
                             className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-sm break-words transition-all ${
                               isMine
-                                ? 'bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-tr-none shadow-indigo-600/20'
+                                ? msg.status === 'failed'
+                                  ? 'bg-rose-700/90 text-white rounded-tr-none border border-rose-400/40'
+                                  : msg.status === 'sending'
+                                    ? 'bg-indigo-600/80 text-white rounded-tr-none shadow-indigo-600/15'
+                                    : 'bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-tr-none shadow-indigo-600/20'
                                 : 'bg-slate-800 border border-slate-700/60 text-slate-100 rounded-tl-none shadow-slate-900/30'
                             }`}
                           >
@@ -676,7 +954,21 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
                             >
                               <span>{time}</span>
                               {isMine &&
-                                (msg.isRead ? (
+                                (msg.status === 'failed' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSendMessage(msg.content, msg.tempId)}
+                                    className="inline-flex items-center gap-0.5 text-rose-200 hover:text-white underline font-semibold ml-1"
+                                    title="Retry sending"
+                                  >
+                                    <AlertCircle size={11} />
+                                    Retry
+                                  </button>
+                                ) : msg.status === 'sending' ? (
+                                  <span title="Sending">
+                                    <Clock size={11} className="text-indigo-200/80" />
+                                  </span>
+                                ) : msg.isRead ? (
                                   <span title="Read">
                                     <CheckCheck size={12} className="text-sky-300 font-bold" />
                                   </span>
@@ -694,21 +986,21 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
                 ))
               )}
 
-              {/* Peer typing indicator */}
+              {/* Peer Typing Animation Waves */}
               {peerTyping && (
                 <div className="flex items-center gap-2 text-slate-400 text-xs pl-1 animate-in fade-in duration-150">
                   <div className="flex gap-1 items-center bg-slate-800/90 px-3 py-1.5 rounded-full border border-slate-700/60 shadow-sm">
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-bounce" style={{ animationDelay: '0ms' }} />
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-bounce" style={{ animationDelay: '150ms' }} />
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-bounce" style={{ animationDelay: '300ms' }} />
-                    <span className="ml-1.5 text-[11px] font-medium text-slate-300">typing…</span>
+                    <span className="ml-1.5 text-[11px] font-medium text-slate-300">typing...</span>
                   </div>
                 </div>
               )}
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Quick Emoji Bar (Toggled) */}
+            {/* Quick Emoji Reaction Palette */}
             {showEmojiPicker && (
               <div className="px-4 py-2 bg-slate-900/90 border-t border-slate-800 flex items-center gap-2 overflow-x-auto no-scrollbar animate-in slide-in-from-bottom-2 duration-150">
                 <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">React:</span>
@@ -728,7 +1020,7 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
               </div>
             )}
 
-            {/* Input Bar */}
+            {/* Bottom Input Field & Send Action */}
             <div className="p-3 border-t border-slate-800 bg-slate-900/95 backdrop-blur-md">
               <div className="flex items-center gap-2">
                 <button
@@ -749,12 +1041,12 @@ export default function LiveChatDrawer({ isOpen, onClose, initialConversationId 
                   value={inputValue}
                   onChange={handleInputChange}
                   onKeyDown={handleKeyDown}
-                  placeholder="Type a message… (Press Enter to send)"
+                  placeholder="Type a message... (Press Enter to send)"
                   className="flex-1 px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all"
                 />
                 <button
                   type="button"
-                  disabled={!inputValue.trim() || sending}
+                  disabled={!inputValue.trim()}
                   onClick={() => void handleSendMessage()}
                   className="p-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-40 disabled:hover:bg-indigo-600 transition-all shadow-md shadow-indigo-600/30 flex-shrink-0 active:scale-95"
                 >
