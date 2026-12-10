@@ -16,10 +16,17 @@ dotenv.config();
 
 const redisUrl = process.env['REDIS_URL'] ?? 'redis://localhost:6379';
 
+function parsePositiveTimeoutMs(raw: string | undefined, fallback: number): number {
+  const parsed = Number.parseInt(raw ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 const REDIS_BASE_OPTIONS = {
   maxRetriesPerRequest: 1,
-  connectTimeout: 5_000,
-  commandTimeout: 1_000,
+  connectTimeout: parsePositiveTimeoutMs(process.env['REDIS_CONNECT_TIMEOUT_MS'], 10_000),
+  commandTimeout: parsePositiveTimeoutMs(process.env['REDIS_COMMAND_TIMEOUT_MS'], 1_000),
+  keepAlive: 15_000,
+  enableReadyCheck: false,
   retryStrategy(times: number) {
     return Math.min(times * 100, 2_000);
   },
@@ -93,6 +100,46 @@ export function getRedisReadClient(): Redis {
   const chosen = activePool[readRoundRobinIdx % activePool.length]!;
   readRoundRobinIdx = (readRoundRobinIdx + 1) % activePool.length;
   return chosen;
+}
+
+/**
+ * Waits for a single Redis client to finish TCP/TLS/AUTH handshake (`status === 'ready'`)
+ * before commands constrained by `commandTimeout` are issued (prevents cold-connect timeouts).
+ */
+export async function waitForRedisClientReady(
+  client: Redis = redisClient,
+  timeoutMs = 10_000,
+): Promise<boolean> {
+  if (client.status === 'ready') {
+    return true;
+  }
+  if (client.status === 'end' || client.status === 'close') {
+    return false;
+  }
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.off('ready', onReady);
+      client.off('end', onClosed);
+      client.off('close', onClosed);
+      resolve(ready);
+    };
+
+    const onReady = () => finish(true);
+    const onClosed = () => finish(false);
+    const timer = setTimeout(() => finish(client.status === 'ready'), Math.max(50, timeoutMs));
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+
+    client.once('ready', onReady);
+    client.once('end', onClosed);
+    client.once('close', onClosed);
+  });
 }
 
 /**

@@ -2,74 +2,51 @@
  * ============================================================================
  * HTTP & WEBSOCKET SERVER ENTRY POINT (server.ts)
  * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Serves as the primary entry point of the CareerNest backend application.
- * - Verifies connection to Redis before accepting user traffic.
- * - Creates a unified HTTP server wrapping the Express app so that:
- *   * Express REST API endpoints
- *   * Socket.io real-time WebSocket connections
- *   share the EXACT same network port without port conflicts.
- * - Starts the BullMQ background worker for asynchronous resume parsing.
- * - Begins listening for incoming connections on the configured PORT.
- * 
- * ARCHITECTURAL CONCEPT: SHARED HTTP/WEBSOCKET PORT
- * - A client connects via HTTP to `http://localhost:5000/api/...`
- * - When establishing a WebSocket connection, the browser sends an HTTP Upgrade
- *   request to `ws://localhost:5000/socket.io/...`
- * - Node's raw `http.createServer(app)` allows Socket.io to intercept the upgrade
- *   handshake while delegating regular REST traffic to Express.
- * 
- * CONNECTS TO:
- * - Express App (`./app.js`): Middleware and route pipeline
- * - Redis Client (`./config/redisClient.js`): Connection verification
- * - Socket Server (`./config/socketServer.js`): WebSocket initialization
- * - Resume Worker (`./workers/resumeParser.worker.js`): Background queue worker
+ *
+ * Boots the Express + Socket.IO HTTP server immediately via `bootstrap.ts`,
+ * starts the BullMQ background worker, warms Redis asynchronously without
+ * blocking cloud port checks, and wires graceful shutdown handlers.
  * ============================================================================
  */
 
-import { createServer } from 'http';
 import dotenv from 'dotenv';
-import app from './app.js';
-import redisClient from './config/redisClient.js';
-import { initSocketServer } from './config/socketServer.js';
-import { createResumeWorker } from './workers/resumeParser.worker.js';
+import { startApplication } from './bootstrap.js';
 
-// Load environment variables from .env file
+// Load environment variables from .env file in local development
 dotenv.config();
 
-// Port configuration (defaults to 5000 if not specified in environment)
-const PORT = process.env['PORT'] ?? 5000;
-
-/**
- * Boots the server and background infrastructure services.
- */
 const startServer = async (): Promise<void> => {
   try {
-    // 1. Verify Redis connectivity prior to accepting traffic
-    const pingResult = await redisClient.ping();
-    console.log(`[Redis] Health Check: Connection successful (${pingResult})`);
-
-    // 2. Create raw Node HTTP server wrapping the Express application
-    const httpServer = createServer(app);
-
-    // 3. Attach Socket.io WebSocket server to share the HTTP port
-    initSocketServer(httpServer);
-    console.log('[Socket.io] Real-time gateway attached to HTTP server');
-
-    // 4. Initialize the background BullMQ resume parsing worker
-    createResumeWorker();
-    console.log('[BullMQ] Background resume worker initialized');
-
-    // 5. Start listening for incoming network connections
-    httpServer.listen(PORT, () => {
-      console.log(`[CareerNest] Server running in ${process.env['NODE_ENV'] ?? 'development'} mode on port ${PORT}`);
+    const running = await startApplication({
+      onListenError: () => {
+        process.exit(1);
+      },
     });
+
+    let shuttingDown = false;
+    const handleShutdownSignal = (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`[Server] Received ${signal}. Closing server gracefully...`);
+      const forceExitTimer = setTimeout(() => {
+        process.exit(0);
+      }, 5_000);
+      if (typeof forceExitTimer.unref === 'function') {
+        forceExitTimer.unref();
+      }
+      void running.shutdown().finally(() => {
+        clearTimeout(forceExitTimer);
+        process.exit(0);
+      });
+    };
+
+    process.once('SIGTERM', () => handleShutdownSignal('SIGTERM'));
+    process.once('SIGINT', () => handleShutdownSignal('SIGINT'));
   } catch (error) {
     console.error('[Server] Fatal error during startup:', error);
-    process.exit(1); // Exit with error code so container orchestrator can restart
+    process.exit(1);
   }
 };
 
-// Bootstrap the server
-startServer();
+// Bootstrap the server unconditionally when launched via `node dist/server.js`
+void startServer();

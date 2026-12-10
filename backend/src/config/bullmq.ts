@@ -43,10 +43,16 @@ export const RESUME_JOB_DEFAULT_OPTIONS: JobsOptions = {
 // `lazyConnect: true` avoids opening background sockets solely from importing controllers in tests.
 export const bullRedis = new Redis(redisUrl, {
   maxRetriesPerRequest: null,
+  connectTimeout: 10_000,
+  keepAlive: 15_000,
+  enableReadyCheck: false,
   lazyConnect: true,
 });
 export const bullEventsRedis = new Redis(redisUrl, {
   maxRetriesPerRequest: null,
+  connectTimeout: 10_000,
+  keepAlive: 15_000,
+  enableReadyCheck: false,
   lazyConnect: true,
 });
 

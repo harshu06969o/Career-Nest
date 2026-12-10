@@ -238,7 +238,12 @@ export function createResumeWorker(options?: ResumeWorkerOptions): Worker<Resume
   const queueName = options?.queueName ?? RESUME_QUEUE_NAME;
   const emitUserFn = options?.emitUserEvent ?? emitToUser;
 
-  const workerConnection = new Redis(redisUrl, { maxRetriesPerRequest: null });
+  const workerConnection = new Redis(redisUrl, {
+    maxRetriesPerRequest: null,
+    connectTimeout: 10_000,
+    keepAlive: 15_000,
+    enableReadyCheck: false,
+  });
   workerConnection.on('error', (err) => {
     console.error(`[BullMQ Worker:${queueName}] Redis error:`, err.message);
   });
