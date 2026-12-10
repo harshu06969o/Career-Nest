@@ -8,8 +8,7 @@ src/generated/prisma/
 .env.*
 !.env.example
 
-# Generated uploads, benchmark outputs & coverage
+# Generated uploads & coverage
 uploads/
-benchmarks/results/
 coverage/
 *.log

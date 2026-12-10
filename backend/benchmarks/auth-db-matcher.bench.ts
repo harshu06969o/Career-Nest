@@ -95,8 +95,12 @@ function expectedReferenceScore(student: StudentMatchInput, job: JobMatchInput):
     job.minExperience > 0
       ? Math.min(Math.max(student.experienceYears, 0) / job.minExperience, 1)
       : 1;
-  const raw = cScore * 0.15 + eScore * 0.15 + sScore * 0.7;
-  return Math.round(Math.min(Math.max(raw, 0.0), 1.0) * 100);
+  const scoreOutOf100 =
+    cScore * 15 +
+    eScore * 15 +
+    sScore * 70;
+
+  return Math.round(Math.min(Math.max(scoreOutOf100, 0), 100));
 }
 
 async function run() {
@@ -481,15 +485,27 @@ async function run() {
     }
 
     // Warmup JIT
-    for (let i = 0; i < 1000; i++) calculateMatchScore(mStudents[i]!, mJobs[i]!);
+    const preparedStudent = prepareStudentMatcher(mStudents[0]!);
+    for (let i = 0; i < 1000; i++) {
+      calculateMatchScore(mStudents[i]!, mJobs[i]!);
+      calculateMatchScoreFromPrepared(preparedStudent, mJobs[i]!);
+    }
 
     const matcherRunsMs: number[] = [];
+    const preparedMatcherRunsMs: number[] = [];
     for (let r = 0; r < 10; r++) {
       const t0 = performance.now();
       for (let i = 0; i < PAIRS; i++) {
         calculateMatchScore(mStudents[i]!, mJobs[i]!);
       }
       matcherRunsMs.push(performance.now() - t0);
+
+      const t1 = performance.now();
+      const pre = prepareStudentMatcher(mStudents[r % PAIRS]!);
+      for (let i = 0; i < PAIRS; i++) {
+        calculateMatchScoreFromPrepared(pre, mJobs[i]!);
+      }
+      preparedMatcherRunsMs.push(performance.now() - t1);
     }
 
     const report = {
@@ -562,6 +578,8 @@ async function run() {
         preparedParityMismatches,
         calculateMatchScore10kPairsMs: summarizeMs(matcherRunsMs),
         runsRawMs: matcherRunsMs.map((v) => Number(v.toFixed(3))),
+        calculateMatchScoreFromPrepared10kPairsMs: summarizeMs(preparedMatcherRunsMs),
+        preparedRunsRawMs: preparedMatcherRunsMs.map((v) => Number(v.toFixed(3))),
       },
     };
 
@@ -576,15 +594,15 @@ async function run() {
       if (redisClient.status === 'ready') {
         await redisClient.del('jobs:all', 'jobs:epoch');
       }
-    } catch {}
+    } catch { }
     disconnectRedisReadPool();
-    await resumeQueueEvents.close().catch(() => {});
-    await resumeQueue.close().catch(() => {});
-    await bullRedis.quit().catch(() => {});
+    await resumeQueueEvents.close().catch(() => { });
+    await resumeQueue.close().catch(() => { });
+    await bullRedis.quit().catch(() => { });
     try {
       redisClient.disconnect();
-    } catch {}
-    await prisma.$disconnect().catch(() => {});
+    } catch { }
+    await prisma.$disconnect().catch(() => { });
   }
 }
 

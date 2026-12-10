@@ -42,11 +42,12 @@ redisClient.on('error', (err: Error) => {
   console.error('⚠️ Redis client error (falling back to database):', err.message);
 });
 
-// Optional persistent read connections for benchmarking/high concurrency
+// Optional persistent read connections (empirical Upstash benchmarks showed pool=1 outperforms
+// multi-socket pools due to zero TLS connection churn; override via REDIS_READ_POOL_SIZE=1..8)
 const readPoolExtras: Redis[] = [];
 let configuredReadPoolSize = Math.max(
   1,
-  Math.min(8, Number(process.env['REDIS_READ_POOL_SIZE'] ?? '4') || 4),
+  Math.min(8, Number(process.env['REDIS_READ_POOL_SIZE'] ?? '1') || 1),
 );
 let readRoundRobinIdx = 0;
 

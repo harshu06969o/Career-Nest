@@ -19,19 +19,26 @@
  *   6. Controller issues a JWT token and redirects user to the frontend dashboard.
  */
 
+import 'dotenv/config';
 import passport from 'passport';
 import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
 import prisma from './prismaClient.js';
 
-passport.use(
-  new GoogleStrategy(
-    {
-      clientID: process.env['GOOGLE_CLIENT_ID'] || '',
-      clientSecret: process.env['GOOGLE_CLIENT_SECRET'] || '',
-      // Authorized redirect URI matching Google Cloud Console credentials
-      callbackURL: `${process.env['BACKEND_URL']}/api/auth/google/callback`,
-    },
-    async (_accessToken, _refreshToken, profile, done) => {
+const googleClientId = process.env['GOOGLE_CLIENT_ID']?.trim() ?? '';
+const googleClientSecret = process.env['GOOGLE_CLIENT_SECRET']?.trim() ?? '';
+
+export const isGoogleOAuthConfigured = Boolean(googleClientId && googleClientSecret);
+
+if (isGoogleOAuthConfigured) {
+  passport.use(
+    new GoogleStrategy(
+      {
+        clientID: googleClientId,
+        clientSecret: googleClientSecret,
+        // Authorized redirect URI matching Google Cloud Console credentials
+        callbackURL: `${process.env['BACKEND_URL'] ?? ''}/api/auth/google/callback`,
+      },
+      async (_accessToken, _refreshToken, profile, done) => {
       try {
         const googleId = profile.id;
         const email = profile.emails?.[0]?.value;
@@ -102,8 +109,13 @@ passport.use(
         return done(err as Error, undefined);
       }
     },
-  ),
-);
+    ),
+  );
+} else {
+  console.warn(
+    '[Passport] GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is missing — Google OAuth SSO is disabled.',
+  );
+}
 
 // Passport requires serialize/deserialize hooks even when using stateless JWT tokens.
 // These stubs fulfill Passport's internal requirements without using database sessions.

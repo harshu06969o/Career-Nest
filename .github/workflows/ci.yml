@@ -40,7 +40,7 @@ jobs:
       - name: TypeScript typecheck & build
         run: npm run build
 
-      - name: Run offline unit test suites (28 tests)
+      - name: Run offline unit test suites
         run: npm test
 
   frontend:
@@ -63,7 +63,7 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run optimistic chat unit tests (5 tests)
+      - name: Run optimistic chat unit tests
         run: npm test
 
       - name: TypeScript check & Vite production build

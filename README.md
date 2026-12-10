@@ -90,7 +90,7 @@ flowchart TB
 
     subgraph AsyncData["Persistence, Cache & Queue Mesh"]
         Postgres[("PostgreSQL (Prisma 6)\nComposite Indexes, Unique Constraints, Transactions")]
-        Redis[("Redis\n4-Conn Read Pool, Gzip Cache, OAuth Codes, BullMQ Broker")]
+        Redis[("Redis\nPersistent TLS Client, Gzip Cache, OAuth Codes, BullMQ Broker")]
         Worker["BullMQ Worker (Concurrency: 5)\nMetadata + SSRF Download + PDF Firewall -> Gemini"]
     end
 
@@ -125,10 +125,10 @@ Routing 5 MB PDF uploads through Express and waiting synchronously for Cloudinar
 
 1. **Signed Upload Intent (`GET /api/student/resume-signature`):** Express issues both a Cloudinary upload signature scoped to `careernest_resumes/resume_<userId>_...pdf` and a server-signed **HMAC-SHA256 `uploadToken`** bound to `{ userId, expectedPublicId, nonce, exp }` (computed locally in `< 0.1 ms` with zero Redis/DB calls).
 2. **Direct Browser-to-CDN Upload:** The browser streams the PDF directly to Cloudinary CDN (`raw` resource type), never touching Express RAM.
-3. **Sub-200 ms Admission (`POST /api/student/resume`):** Express verifies `uploadToken` via canonical UTF-8 `crypto.timingSafeEqual`, checks user ownership and `publicId` parity, derives a **deterministic BullMQ `jobId`** from the token's `nonce` (`resume-<sha256(nonce)>`), and returns **HTTP `202 Accepted` (`188 ms` median, `215 ms` p95)**. Duplicate concurrent submissions carrying the same `uploadToken` collapse cleanly to one queue job (job retention `age: 86,400s` exceeds the 15-minute token TTL with no count-based premature eviction).
+3. **Sub-200 ms Admission (`POST /api/student/resume`):** Express verifies `uploadToken` via canonical UTF-8 `crypto.timingSafeEqual`, checks user ownership and `publicId` parity, derives a **deterministic BullMQ `jobId`** from the token's `nonce` (`resume-<sha256(nonce)>`), and returns **HTTP `202 Accepted` (`191 ms` median, `213 ms` p95)**. Duplicate concurrent submissions carrying the same `uploadToken` collapse cleanly to one queue job (job retention `age: 86,400s` exceeds the 15-minute token TTL with no count-based premature eviction).
 4. **Worker Security Firewall (`resumeParser.worker.ts`):** Before Gemini ever runs, the BullMQ worker:
    - Fetches authoritative asset metadata from Cloudinary (`resource_type === 'raw'`, exact `publicId`, `0 < bytes <= 5 MB`).
-   - Downloads strictly from `https://res.cloudinary.com/<cloudName>/raw/upload/...` with `redirect: 'manual'` (blocking open redirects/SSRF), `15s` timeout, and a cumulative `5 MB` streaming byte limit.
+   - Downloads strictly from pinned Cloudinary origins (`https://res.cloudinary.com/<cloudName>/raw/upload/...`, with signed `https://api.cloudinary.com/v1_1/<cloudName>/raw/download` fallback when CDN PDF ACL blocks return `HTTP 401`/`403`) using `redirect: 'manual'`, `15s` timeout, and a cumulative `5 MB` streaming byte limit.
    - Verifies genuine `%PDF-` header bytes and structural `pdf-parse` integrity (`>= 1` readable page, `>= 20` extracted text chars).
    - Rejects spoofed HTML, wrong asset types, corrupt PDFs, or empty scans immediately via BullMQ **`UnrecoverableError`** (zero wasted retries, **zero Gemini calls**), emits `resume:parse-failed`, and only persists `resumeUrl` to PostgreSQL once validation and Gemini extraction succeed.
 5. **Transient Retries & Fallback Polling:** Genuine transient failures (e.g., Gemini HTTP 429 rate limits) retry automatically via BullMQ (`attempts: 3` = 1 initial + 2 retries with `3,000 ms` exponential backoff), while the frontend receives `resume:parsed` over Socket.IO with a 3-second polling fallback on `GET /api/student/resume-status/:jobId`.
@@ -141,9 +141,9 @@ Routing 5 MB PDF uploads through Express and waiting synchronously for Cloudinar
   - `applications("jobId", "matchScore" DESC)` (`applications_jobId_matchScore_idx`)
   Live `EXPLAIN (ANALYZE, BUFFERS)` confirms `Index Scan` with **zero `Sort` nodes** (`0.04–0.14 ms` DB planner execution).
 - **Gzip Cache Storage + Prebuilt Envelope Buffers (`jobCache.service.ts`):**
-  - Instead of storing `~94.5 KB` raw JSON strings and re-parsing/re-stringifying on every hit, Redis stores a **gzip-compressed** prebuilt envelope buffer (`jobs:all` = **`5,397 bytes` vs `94,455 bytes` uncompressed — `94.29%` reduction**).
+  - Instead of storing `~95 KB` raw JSON strings and re-parsing/re-stringifying on every hit, Redis stores a **gzip-compressed** prebuilt envelope buffer (`jobs:all` = **`5,902 bytes` vs `95,162 bytes` uncompressed — `93.8%` reduction**).
   - Clients sending `Accept-Encoding: gzip` receive the compressed buffer directly (`Content-Encoding: gzip`, `Vary: Accept-Encoding`, zero double compression); uncompressed clients get a single native `zlib.gunzip` pass without `JSON.parse()` or `JSON.stringify()`.
-- **4-Connection Persistent Redis Read Pool (`redisClient.ts`):** Eliminates single-socket TLS head-of-line stalling under concurrent bursts (`REDIS_READ_POOL_SIZE=4` default) while keeping `commandTimeout: 1_000` and routing only to sockets in `'ready'` state.
+- **Empirically Tuned Persistent Redis Client (`redisClient.ts`):** Uses `REDIS_READ_POOL_SIZE=1` by default (configurable `1..8`, with `keepAlive: 15_000`, `enableReadyCheck: false`, and `commandTimeout: 1_000`) after A/B benchmarks showed a single pipelined TLS connection achieved **`98.50 req/s`** (`0` fallbacks) vs `88.25 req/s` (`20` fallbacks) with `poolSize=4` against Upstash TLS.
 - **Singleflight Coalescing & Epoch Stale-Fill Protection:**
   - Concurrent cold misses collapse into **one PostgreSQL query** (`inFlightDbRefill`).
   - Mutations (`POST/PATCH/DELETE /api/jobs`, `POST /api/eligibility/apply/:jobId`) execute an atomic Redis `MULTI` (`INCR jobs:epoch` + `DEL jobs:all`). A conditional Lua fill script (`CONDITIONAL_SETEX_LUA`) aborts writing a slow DB refill if `jobs:epoch` incremented mid-flight.
@@ -391,14 +391,15 @@ Protected HTTP routes require `Authorization: Bearer <token>`.
 
 ## 📊 Verified Benchmarks & Testing
 
-### Automated Offline Test Suites (`33/33` Passing in CI)
+### Automated Offline Test Suites (`39/39` Passing in CI)
 Zero external database, Redis, Cloudinary, or Gemini network calls required:
-- **Backend (`cd backend && npm test` — `28` tests across `5` suites):**
+- **Backend (`cd backend && npm test` — `34` tests across `6` suites):**
   - `chatIdempotency.test.ts` — `tempId`/`clientMsgId` validation, `400`/`409` conflicts, 5x parallel dedup, `$transaction` rollback
   - `jobCache.test.ts` — `gzip` payload compression & `Accept-Encoding` negotiation (no double compression), 10-way singleflight coalescing, epoch Lua stale-fill prevention, DB outage fallback
   - `matcher.test.ts` — weight distribution, alias normalization, edge cases, prepared parity
-  - `resumeUploadSecurity.test.ts` — canonical base64url HMAC verification, deterministic BullMQ `jobId`, worker SSRF/redirect/5 MB/%PDF- firewalls
+  - `resumeUploadSecurity.test.ts` — canonical base64url HMAC verification, deterministic BullMQ `jobId`, worker SSRF/redirect/5 MB/%PDF- firewalls, Cloudinary `HTTP 401` signed download fallback
   - `socketPresence.test.ts` — JWT handshake auth, conversation participant `presence:query`, room-name manipulation rejection, unsubscribe/disconnect cleanup
+  - `startupResilience.test.ts` — non-blocking `0.0.0.0:$PORT` boot under Redis/BullMQ timeouts, `PORT` parsing, graceful `503` when Google OAuth creds are absent in CI
 - **Frontend (`cd frontend && npm test` — `5` tests):**
   - `chatMessageUtils.test.ts` — optimistic creation, HTTP/Socket deduplication in both orders, late HTTP timeout non-regression guard, cross-conversation draft isolation
 
@@ -407,10 +408,10 @@ Zero external database, Redis, Cloudinary, or Gemini network calls required:
 | Area | Test Scope & Topology | Measured Result |
 |---|---|---|
 | **Auth, RBAC & Duplicate Prevention** (`auth-db-matcher.bench.ts`) | Real Express + Supabase Postgres + Upstash Redis; `25` simultaneous `POST /api/eligibility/apply/:jobId` + `5` simultaneous OAuth exchanges | Apply burst: **`1` HTTP `201`, `24` HTTP `409` (`1` DB row)** via `@@unique([studentId, jobId])`. OAuth burst: **`1` HTTP `200`, `4` HTTP `401`**. `3`-role RBAC (`STUDENT`, `RECRUITER`, `ADMIN`) verified. |
-| **Job Feed & Caching** (`job-feed.bench.ts` + PG `EXPLAIN`) | `200` seeded jobs (`181` active returned), `500` applications; Autocannon `c=10` (`5 x 8s` runs) against single localhost Express + remote Supabase/Upstash WAN TLS | PG `EXPLAIN`: `Index Scan`, **`0` Sort nodes**. Payload shrunk **`94.29%`** (`94,455 B -> 5,397 B` gzip). Throughput: **`79.25 req/s` vs `9.75 req/s` (`8.13x`)**; p95 latency: **`236.42 ms` vs `1,388.89 ms` (`-82.98%`)** with `0` fallbacks/errors (`poolSize=4`). |
-| **Async Resume Ingestion** (`resume-enqueue.bench.ts`) | `n=15` sequential warm requests after warmup (`POST /api/student/resume` against real Express + Upstash BullMQ; Cloudinary/Gemini mocked in worker) | Enqueue HTTP `202`: **`188.17 ms` median (`215.23 ms` p95)** (down from `1,463.48 ms` synchronous validation). `5x` concurrent same-token -> `1` jobId. `0` Gemini calls on disguised/corrupt PDFs; `3`-attempt exponential retry verified. *(Excludes client-to-Cloudinary upload and async worker runtime.)* |
-| **Socket.IO Real-Time Scale** (`socketio-2000.bench.ts`) | `2,000` concurrent WebSocket clients (`4` child Node processes x `500` clients) joined to one shared room on `127.0.0.1` loopback against 1 Node server | **`2,000/2,000` connected**, `0` failed, `0` disconnects, `160.5 MB` server RSS. `30` `chat:typing -> chat:peer_typing` broadcasts = **`60,000/60,000` deliveries (`100%`)** at **`95.71 ms` median (`146.47 ms` p95)** room-broadcast latency. *(Loopback fan-out test with in-memory `authorizeConversation` hook.)* |
-| **Matching Engine Throughput** (`auth-db-matcher.bench.ts`) | Production `calculateMatchScore` across `10,000` synthetic candidate-job pairs x `10` iterations after warmup | **`6.21 ms` median**, `6.87 ms` mean, **`11.73 ms` p95** (`0` mismatches, `0` per-match LLM calls). |
+| **Job Feed & Caching** (`job-feed.bench.ts` + PG `EXPLAIN`) | `200` seeded jobs (`181` active returned), `500` applications; Autocannon `c=1` (`5 x 5s`) & `c=10` (`5 x 8s`) against localhost Express + remote Supabase/Upstash WAN TLS | PG `EXPLAIN`: `Index Scan`, **`0` Sort nodes**. Gzip shrunk payload **`93.8%`** (`95,162 B -> 5,902 B`). At **`c=1`**: `pool1` **`10.4` vs `1.2 req/s` (`8.67x`)**, p95 **`113.47 ms` vs `1,006.05 ms` (`-88.72%`)**, `0` fallbacks. At **`c=10`**: `pool1` sustained **`98.50 req/s` (`99 ms` p50, `125.11 ms` p95, `0` fallbacks)** vs uncached DB throttled at `4.0 req/s` (`7,326 ms` p95 WAN tail). |
+| **Async Resume Ingestion** (`resume-enqueue.bench.ts`) | `n=15` sequential warm requests after warmup (`POST /api/student/resume` against real Express + Upstash BullMQ; Cloudinary/Gemini mocked in worker) | Enqueue HTTP `202`: **`191.30 ms` median (`212.52 ms` p95)** (vs `1,463.48 ms` synchronous validation). `5x` concurrent same-token -> `1` jobId. `0` Gemini calls on disguised/corrupt PDFs; `3`-attempt exponential retry verified. *(Excludes client-to-Cloudinary upload and async worker runtime.)* |
+| **Socket.IO Real-Time Scale** (`socketio-2000.bench.ts`) | `2,000` concurrent WebSocket clients (`4` child Node processes x `500` clients) joined to one shared room on `127.0.0.1` loopback against 1 Node server | **`2,000/2,000` connected**, `0` failed, `0` disconnects, **`158.4 MB`** server RSS. `30` `chat:typing -> chat:peer_typing` broadcasts = **`60,000/60,000` deliveries (`100%`)** at **`33.63 ms` median (`56.01 ms` p95, `103.73 ms` p99)** room-broadcast latency. *(Loopback fan-out test with in-memory `authorizeConversation` hook.)* |
+| **Matching Engine Throughput** (`auth-db-matcher.bench.ts`) | Production `calculateMatchScore` and `calculateMatchScoreFromPrepared` across `10,000` synthetic candidate-job pairs x `10` iterations after warmup | **`6.35 ms` median** (`8.55 ms` p95) for `calculateMatchScore`; **`2.40 ms` median** (`4.64 ms` p95) pre-prepared (`prepareStudentMatcher`), `0` per-match LLM calls. |
 
 ---
 
@@ -418,7 +419,7 @@ Zero external database, Redis, Cloudinary, or Gemini network calls required:
 
 ```text
 career-nest/
-├── .github/workflows/ci.yml       # GitHub Actions CI (backend tsc + 28 tests, frontend 5 tests + Vite build)
+├── .github/workflows/ci.yml       # GitHub Actions CI (backend tsc + 34 tests, frontend 5 tests + Vite build)
 ├── .gitignore / .gitattributes    # Repo hygiene & benchmark output exclusions
 ├── README.md
 ├── screenshots/                   # UI captures embedded above
@@ -435,7 +436,7 @@ career-nest/
 │   │   ├── workers/               # resumeParser.worker.ts (BullMQ consumer)
 │   │   ├── app.ts                 # Express pipeline & router mounting
 │   │   └── server.ts              # Unified HTTP + Socket.IO + BullMQ worker bootstrap
-│   ├── tests/                     # 5 offline unit test suites (28 tests)
+│   ├── tests/                     # 6 offline unit test suites (34 tests)
 │   ├── benchmarks/                # 4 curated benchmark harnesses + benchmarks/README.md
 │   ├── .env.example
 │   ├── package.json

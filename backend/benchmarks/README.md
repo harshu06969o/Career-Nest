@@ -2,7 +2,7 @@
 
 Reproducible performance and concurrency verification harnesses for the core CareerNest claims.
 
-> **Note:** Generated JSON reports are written to `backend/benchmarks/results/`, which is gitignored so repository history stays clean.
+> **Note:** Latest reproducible JSON reports are committed under [`backend/benchmarks/results/`](./results/) so benchmark outputs can be inspected directly alongside each harness.
 
 ## Suites
 
@@ -31,4 +31,4 @@ npx tsx benchmarks/job-feed.bench.ts
 npx tsx benchmarks/resume-enqueue.bench.ts
 ```
 
-For fast offline CI unit tests (`33` tests total with zero database, Redis, Cloudinary, or Gemini network calls), run `npm test` inside `backend/` (`28` tests) and `frontend/` (`5` tests).
+For fast offline CI unit tests (`39` tests total with zero database, Redis, Cloudinary, or Gemini network calls), run `npm test` inside `backend/` (`34` tests) and `frontend/` (`5` tests).

@@ -23,8 +23,9 @@
  * ============================================================================
  */
 
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import passport from 'passport';
+import { isGoogleOAuthConfigured } from '../config/passport.js';
 import { 
   register, 
   login, 
@@ -58,6 +59,21 @@ router.post('/login', login);
 // 2. GOOGLE OAUTH 2.0 SINGLE SIGN-ON ROUTES
 // ============================================================================
 
+const requireGoogleOAuthConfigured = (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): void => {
+  if (!isGoogleOAuthConfigured) {
+    res.status(503).json({
+      success: false,
+      message: 'Google OAuth SSO is not configured on this server.',
+    });
+    return;
+  }
+  next();
+};
+
 /**
  * GET /api/auth/google
  * STEP 1 of OAuth Flow:
@@ -68,6 +84,7 @@ router.post('/login', login);
  */
 router.get(
   '/google',
+  requireGoogleOAuthConfigured,
   passport.authenticate('google', { 
     scope: ['profile', 'email'], 
     session: false // Using stateless JWTs instead of server sessions
@@ -85,6 +102,7 @@ router.get(
  */
 router.get(
   '/google/callback',
+  requireGoogleOAuthConfigured,
   passport.authenticate('google', { 
     session: false, 
     failureRedirect: '/auth?error=oauth_failed' 

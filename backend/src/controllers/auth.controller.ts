@@ -149,42 +149,39 @@ export const register = async (req: Request, res: Response): Promise<void> => {
     // 5. Hash the plaintext password securely
     const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
 
-    // 6. Atomically create the base User and role profile in a single PostgreSQL transaction
+    // 6. Atomically create the base User and role profile in a single PostgreSQL transaction (nested write avoids P2028 WAN timeout)
     const parsedCgpa = parseFloat(String(cgpa ?? ''));
     const safeCgpa = !isNaN(parsedCgpa) && parsedCgpa >= 0 && parsedCgpa <= 10 ? parsedCgpa : 0;
 
-    const user = await prisma.$transaction(async (tx) => {
-      const createdUser = await tx.user.create({
-        data: {
-          email: cleanEmail,
-          passwordHash,
-          role: role as Role,
-        },
-      });
-
-      if (role === 'STUDENT') {
-        await tx.studentProfile.create({
-          data: {
-            userId: createdUser.id,
-            firstName: typeof firstName === 'string' ? firstName.trim() : '',
-            lastName: typeof lastName === 'string' ? lastName.trim() : '',
-            college: typeof college === 'string' ? college.trim() : '',
-            parsedSkills: [],
-            cgpa: safeCgpa,
-            experienceYears: 0,
-          },
-        });
-      } else if (role === 'RECRUITER') {
-        await tx.recruiterProfile.create({
-          data: {
-            userId: createdUser.id,
-            companyName: typeof companyName === 'string' ? companyName.trim() : '',
-            designation: typeof designation === 'string' ? designation.trim() : '',
-          },
-        });
-      }
-
-      return createdUser;
+    const user = await prisma.user.create({
+      data: {
+        email: cleanEmail,
+        passwordHash,
+        role: role as Role,
+        ...(role === 'STUDENT'
+          ? {
+              studentProfile: {
+                create: {
+                  firstName: typeof firstName === 'string' ? firstName.trim() : '',
+                  lastName: typeof lastName === 'string' ? lastName.trim() : '',
+                  college: typeof college === 'string' ? college.trim() : '',
+                  parsedSkills: [],
+                  cgpa: safeCgpa,
+                  experienceYears: 0,
+                },
+              },
+            }
+          : role === 'RECRUITER'
+            ? {
+                recruiterProfile: {
+                  create: {
+                    companyName: typeof companyName === 'string' ? companyName.trim() : '',
+                    designation: typeof designation === 'string' ? designation.trim() : '',
+                  },
+                },
+              }
+            : {}),
+      },
     });
 
     res.status(201).json({
@@ -462,52 +459,49 @@ export const setupOAuthRole = async (req: Request, res: Response): Promise<void>
   }
 
   try {
-    const user = await prisma.$transaction(async (tx) => {
-      // 1. Update permanent role on User model
-      const updatedUser = await tx.user.update({
-        where: { id: userId },
-        data: { role: role as Role },
-      });
+    const parsedCgpa = parseFloat(String(cgpa ?? ''));
+    const safeCgpa = !isNaN(parsedCgpa) && parsedCgpa >= 0 && parsedCgpa <= 10 ? parsedCgpa : 0;
 
-      // 2. Provision role-specific profile in the same transaction
-      if (role === 'STUDENT') {
-        const parsedCgpa = parseFloat(String(cgpa ?? ''));
-        const safeCgpa = !isNaN(parsedCgpa) && parsedCgpa >= 0 && parsedCgpa <= 10 ? parsedCgpa : 0;
-
-        await tx.studentProfile.upsert({
-          where: { userId },
-          update: {
-            firstName: firstName?.trim() ?? '',
-            lastName: lastName?.trim() ?? '',
-            college: college?.trim() ?? '',
-            cgpa: safeCgpa,
-          },
-          create: {
-            userId,
-            firstName: firstName?.trim() ?? '',
-            lastName: lastName?.trim() ?? '',
-            college: college?.trim() ?? '',
-            parsedSkills: [],
-            cgpa: safeCgpa,
-            experienceYears: 0,
-          },
-        });
-      } else {
-        await tx.recruiterProfile.upsert({
-          where: { userId },
-          update: {
-            companyName: companyName?.trim() ?? '',
-            designation: designation?.trim() ?? '',
-          },
-          create: {
-            userId,
-            companyName: companyName?.trim() ?? '',
-            designation: designation?.trim() ?? '',
-          },
-        });
-      }
-
-      return updatedUser;
+    const user = await prisma.user.update({
+      where: { id: userId },
+      data: {
+        role: role as Role,
+        ...(role === 'STUDENT'
+          ? {
+              studentProfile: {
+                upsert: {
+                  update: {
+                    firstName: firstName?.trim() ?? '',
+                    lastName: lastName?.trim() ?? '',
+                    college: college?.trim() ?? '',
+                    cgpa: safeCgpa,
+                  },
+                  create: {
+                    firstName: firstName?.trim() ?? '',
+                    lastName: lastName?.trim() ?? '',
+                    college: college?.trim() ?? '',
+                    parsedSkills: [],
+                    cgpa: safeCgpa,
+                    experienceYears: 0,
+                  },
+                },
+              },
+            }
+          : {
+              recruiterProfile: {
+                upsert: {
+                  update: {
+                    companyName: companyName?.trim() ?? '',
+                    designation: designation?.trim() ?? '',
+                  },
+                  create: {
+                    companyName: companyName?.trim() ?? '',
+                    designation: designation?.trim() ?? '',
+                  },
+                },
+              },
+            }),
+      },
     });
 
     // 3. Issue a fresh JWT with the confirmed permanent role

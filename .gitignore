@@ -11,9 +11,7 @@ dist-ssr/
 .env.*
 !.env.example
 
-# Generated benchmark dumps & uploads
-backend/benchmarks/results/
-benchmarks/results/
+# Generated uploads & coverage
 uploads/
 coverage/
 

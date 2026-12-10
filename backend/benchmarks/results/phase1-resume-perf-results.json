@@ -1,0 +1,129 @@
+{
+  "timestamp": "2026-12-10T12:29:19.748Z",
+  "environment": {
+    "os": "win32 10.0.26300",
+    "cpu": "Intel(R) Core(TM) Ultra 5 125H",
+    "nodeVersion": "v24.15.0",
+    "redisTarget": "Remote Upstash Redis (WAN TLS)",
+    "dbTarget": "Remote Supabase PostgreSQL (WAN TLS Pooler)",
+    "notes": "API measures real Express + HMAC token verification + real Upstash BullMQ enqueue. Worker measures real BullMQ execution + real pdf-parse + real Supabase upsert with mocked Cloudinary/Gemini."
+  },
+  "previousBaselineFromEarlierRun": {
+    "preSecurityRunMs": {
+      "p50": 462.65,
+      "p95": 499.36
+    },
+    "withSyncValidationInApiMs": {
+      "p50": 1463.48,
+      "p95": 2293.48
+    }
+  },
+  "afterOptimizationHttp202Benchmark": {
+    "signatureEndpointLatencyMs": {
+      "n": 15,
+      "minMs": 0.95,
+      "p50Ms": 2.12,
+      "p95Ms": 3.01,
+      "p99Ms": 3.01,
+      "maxMs": 3.01,
+      "meanMs": 2.1
+    },
+    "postResumeHttp202Ms": {
+      "n": 15,
+      "minMs": 181.79,
+      "p50Ms": 191.3,
+      "p95Ms": 212.52,
+      "p99Ms": 212.52,
+      "maxMs": 212.52,
+      "meanMs": 193.47
+    },
+    "rawHttp202SamplesMs": [
+      187.17,
+      183.19,
+      212.52,
+      191.3,
+      193.26,
+      191.81,
+      181.79,
+      187.06,
+      206.85,
+      187.72,
+      210.87,
+      203,
+      182.56,
+      188.18,
+      194.72
+    ],
+    "apiInternalStagesMeanMs": {
+      "uploadTokenValidationMs": 0.098,
+      "bullmqEnqueueMs": 100.082,
+      "bullmqJobStateMs": 90.553
+    }
+  },
+  "workerStageTimings": [
+    {
+      "jobId": "resume-7d3112da99090124dddc62c90eb1f2c4",
+      "cloudinaryMetadataMs": 0.34,
+      "fileDownloadMs": 0.09,
+      "pdfValidationAndExtractionMs": 4.81,
+      "geminiParseMs": 0.05,
+      "dbPersistMs": 2150.14,
+      "totalWorkerMs": 2757.05
+    }
+  ],
+  "duplicateTokenConcurrency5x": {
+    "statuses": [
+      202,
+      202,
+      202,
+      202,
+      202
+    ],
+    "distinctJobIds": 1,
+    "jobId": "resume-7d3112da99090124dddc62c90eb1f2c4",
+    "workerExecutionsCountForValidAsset": 3,
+    "resubmitAfterCompletionStatus": 202,
+    "resubmitAfterCompletionReturnedJobStatus": "completed"
+  },
+  "securityAssertions": {
+    "apiRejectedStatuses": {
+      "missingToken": 403,
+      "tamperedToken": 403,
+      "expiredToken": 403,
+      "crossUserToken": 403,
+      "mismatchedPublicId": 400,
+      "arbitraryClientUrl": 400,
+      "queueWaitingDeltaAfterAttacks": 0
+    },
+    "workerFirewall": {
+      "disguisedHtmlAttempts": 1,
+      "disguisedHtmlPollStatus": "failed",
+      "disguisedHtmlFailedReason": "Invalid file content: missing valid PDF header signature.",
+      "badResourceTypeAttempts": 1,
+      "blankPdfAttempts": 1,
+      "geminiCallsForInvalidOrDisguisedAssets": 0,
+      "socketParseFailedEventsReceived": 3
+    },
+    "transientRetryAndPersistence": {
+      "attemptsRecorded": [
+        1,
+        2,
+        3
+      ],
+      "backoffGapsMs": [
+        4210,
+        6762
+      ],
+      "validJobPollStatus": "completed",
+      "crossUserStatusPollBlockedStatus": 404,
+      "socketParsedEventsReceived": 1,
+      "verifiedCanonicalUrlSavedInPostgres": true,
+      "persistedParsedSkills": [
+        "typescript",
+        "node.js",
+        "postgresql",
+        "redis"
+      ]
+    }
+  }
+}

@@ -122,7 +122,7 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
   }
 
   try {
-    // Step 1: Fetch student profile
+    // Step 1: Fetch student profile sequentially before job lookup to keep burst pooler usage lean
     const studentProfile = await prisma.studentProfile.findUnique({
       where: { userId },
       select: {
@@ -299,6 +299,21 @@ export const checkAndApply = async (req: Request, res: Response): Promise<void> 
       },
     });
   } catch (error) {
+    const prismaCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+
+    if (prismaCode === 'P2024' || prismaCode === 'P1008' || prismaCode === 'P1001' || prismaCode === 'P1002') {
+      console.warn('[checkAndApply] Transient database connection/pool timeout:', prismaCode);
+      res.setHeader('Retry-After', '1');
+      res.status(503).json({
+        success: false,
+        message: 'Database is temporarily busy. Please retry your application in a moment.',
+      });
+      return;
+    }
+
     console.error('[checkAndApply] Error:', error);
     res.status(500).json({ 
       success: false, 

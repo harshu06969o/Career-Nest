@@ -1,0 +1,34 @@
+{
+  "benchmark": "Part 2.4: Real 2,000-Client Multi-Process Socket.IO Shared-Room Broadcast",
+  "timestamp": "2026-12-10T12:21:49.651Z",
+  "environment": {
+    "os": "win32 10.0.26300",
+    "cpu": "Intel(R) Core(TM) Ultra 5 125H",
+    "nodeVersion": "v24.15.0",
+    "network": "127.0.0.1 loopback (single Node.js server process, 4 child client worker processes)"
+  },
+  "connections": {
+    "targetWorkerClients": 2000,
+    "successfulWorkerConnections": 2000,
+    "failedWorkerConnections": 0,
+    "stillConnectedAtEnd": 2000,
+    "unexpectedClientDisconnects": 0,
+    "unexpectedServerDisconnects": 0,
+    "serverRssMb": 158.4
+  },
+  "broadcastMeasurement": {
+    "measuredEvent": "chat:typing -> chat:peer_typing (shared room fan-out across 2,000+ subscribers)",
+    "broadcastsSent": 30,
+    "expectedWorkerDeliveries": 60000,
+    "actualWorkerDeliveriesObserved": 60000,
+    "deliveryCompletenessPct": 100,
+    "latencyMs": {
+      "min": 28.41,
+      "p50": 33.63,
+      "p95": 56.01,
+      "p99": 103.73,
+      "max": 103.73,
+      "mean": 38.09
+    }
+  }
+}

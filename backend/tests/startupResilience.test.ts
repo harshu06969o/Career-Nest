@@ -14,6 +14,7 @@ import redisClient, {
   waitForRedisClientReady,
 } from '../src/config/redisClient.js';
 import { bullRedis, bullEventsRedis } from '../src/config/bullmq.js';
+import { isGoogleOAuthConfigured } from '../src/config/passport.js';
 import { parseServerPort, startApplication } from '../src/bootstrap.js';
 
 describe('Cloud PaaS Startup & Redis Resilience', () => {
@@ -151,6 +152,13 @@ describe('Cloud PaaS Startup & Redis Resilience', () => {
       const warmup = await running.warmupPromise;
       assert.deepEqual(warmup, { ok: true, ping: 'PONG', readyPoolCount: 4 });
       assert.equal(pingCalls, 1);
+
+      if (!isGoogleOAuthConfigured) {
+        const oauthRes = await fetch(`http://127.0.0.1:${running.port}/api/auth/google`, {
+          redirect: 'manual',
+        });
+        assert.equal(oauthRes.status, 503);
+      }
     } finally {
       await running.shutdown();
     }

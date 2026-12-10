@@ -62,83 +62,83 @@ const WEIGHTS = {
 // guaranteeing that "dsa" correctly matches "data structures and algorithms".
 const SKILL_ALIASES: Record<string, string> = {
   // Computer Science Core
-  'dsa':                         'data structures and algorithms',
-  'data structures':             'data structures and algorithms',
-  'data structure':              'data structures and algorithms',
-  'algorithms':                  'data structures and algorithms',
-  'ds & algorithms':             'data structures and algorithms',
-  'oop':                         'object-oriented programming',
-  'oops':                        'object-oriented programming',
+  'dsa': 'data structures and algorithms',
+  'data structures': 'data structures and algorithms',
+  'data structure': 'data structures and algorithms',
+  'algorithms': 'data structures and algorithms',
+  'ds & algorithms': 'data structures and algorithms',
+  'oop': 'object-oriented programming',
+  'oops': 'object-oriented programming',
   'object oriented programming': 'object-oriented programming',
-  'object-oriented':             'object-oriented programming',
-  'os':                          'operating system',
-  'operating systems':           'operating system',
-  'dbms':                        'database management system',
-  'database management':         'database management system',
-  'cn':                          'computer networks',
-  'computer networking':         'computer networks',
-  'networking':                  'computer networks',
+  'object-oriented': 'object-oriented programming',
+  'os': 'operating system',
+  'operating systems': 'operating system',
+  'dbms': 'database management system',
+  'database management': 'database management system',
+  'cn': 'computer networks',
+  'computer networking': 'computer networks',
+  'networking': 'computer networks',
 
   // Machine Learning & AI
-  'ml':                          'machine learning',
-  'dl':                          'deep learning',
-  'ai':                          'artificial intelligence',
-  'nlp':                         'natural language processing',
-  'cv':                          'computer vision',
-  'computer-vision':             'computer vision',
+  'ml': 'machine learning',
+  'dl': 'deep learning',
+  'ai': 'artificial intelligence',
+  'nlp': 'natural language processing',
+  'cv': 'computer vision',
+  'computer-vision': 'computer vision',
 
   // DevOps & Software Engineering
-  'cicd':                        'ci cd',
-  'ci/cd':                       'ci cd',
-  'sdlc':                        'software development lifecycle',
-  'stl':                         'standard template library',
-  'orm':                         'orm',
-  'mvc':                         'mvc',
+  'cicd': 'ci cd',
+  'ci/cd': 'ci cd',
+  'sdlc': 'software development lifecycle',
+  'stl': 'standard template library',
+  'orm': 'orm',
+  'mvc': 'mvc',
 
   // API Technologies
-  'restapi':                     'rest api',
-  'rest apis':                   'rest api',
-  'restful':                     'rest api',
-  'restful api':                 'rest api',
-  'restful apis':                'rest api',
-  'rest':                        'rest api',
-  'api':                         'rest api',
+  'restapi': 'rest api',
+  'rest apis': 'rest api',
+  'restful': 'rest api',
+  'restful api': 'rest api',
+  'restful apis': 'rest api',
+  'rest': 'rest api',
+  'api': 'rest api',
 
   // Programming Languages
-  'js':                          'javascript',
-  'ts':                          'typescript',
+  'js': 'javascript',
+  'ts': 'typescript',
 
   // Web Frameworks
-  'reactjs':                     'react',
-  'react.js':                    'react',
-  'vuejs':                       'vue.js',
-  'vue':                         'vue.js',
-  'angularjs':                   'angular',
-  'nodejs':                      'node.js',
-  'node js':                     'node.js',
-  'nextjs':                      'next.js',
-  'next js':                     'next.js',
-  'expressjs':                   'express',
-  'express.js':                  'express',
+  'reactjs': 'react',
+  'react.js': 'react',
+  'vuejs': 'vue.js',
+  'vue': 'vue.js',
+  'angularjs': 'angular',
+  'nodejs': 'node.js',
+  'node js': 'node.js',
+  'nextjs': 'next.js',
+  'next js': 'next.js',
+  'expressjs': 'express',
+  'express.js': 'express',
 
   // Databases
-  'postgres':                    'postgresql',
-  'mongo':                       'mongodb',
-  'mysql server':                'mysql',
+  'postgres': 'postgresql',
+  'mongo': 'mongodb',
+  'mysql server': 'mysql',
 
   // Cloud & Containers
-  'gcp':                         'google cloud platform',
-  'google cloud':                'google cloud platform',
-  'k8s':                         'kubernetes',
-  'kube':                        'kubernetes',
+  'gcp': 'google cloud platform',
+  'google cloud': 'google cloud platform',
+  'k8s': 'kubernetes',
+  'kube': 'kubernetes',
 
   // Data Science Packages
-  'sklearn':                     'scikit-learn',
-  'scikit learn':                'scikit-learn',
-  'tensorflow':                  'tensorflow',
-  'tf':                          'tensorflow',
-  'pytorch':                     'pytorch',
-  'torch':                       'pytorch',
+  'sklearn': 'scikit-learn',
+  'scikit learn': 'scikit-learn',
+  'tensorflow': 'tensorflow',
+  'tf': 'tensorflow',
+  'pytorch': 'pytorch',
+  'torch': 'pytorch',
 };
 
 /**
@@ -210,13 +210,12 @@ export function calculateMatchScoreFromPrepared(
   }
 
   // ── 4. Weighted Total Calculation ───────────────────────────────────────────
-  const rawScore =
-    cgpaScore * WEIGHTS.CGPA +
-    expScore * WEIGHTS.EXPERIENCE +
-    skillRecallScore * WEIGHTS.SKILLS;
+  const scoreOutOf100 =
+    cgpaScore * (WEIGHTS.CGPA * 100) +
+    expScore * (WEIGHTS.EXPERIENCE * 100) +
+    skillRecallScore * (WEIGHTS.SKILLS * 100);
 
-  const clampedScore = Math.min(Math.max(rawScore, 0.0), 1.0);
-  return Math.round(clampedScore * 100);
+  return Math.round(Math.min(Math.max(scoreOutOf100, 0), 100));
 }
 
 /**

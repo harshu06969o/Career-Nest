@@ -1,0 +1,136 @@
+{
+  "timestamp": "2026-12-10T15:23:23.538Z",
+  "environment": {
+    "os": "win32 10.0.26300",
+    "cpu": "Intel(R) Core(TM) Ultra 5 125H",
+    "cores": 18,
+    "nodeVersion": "v24.15.0"
+  },
+  "bullet1AuthRbacConcurrency": {
+    "studentRegisterStatus": 201,
+    "studentLoginStatus": 200,
+    "recruiterRegisterStatus": 201,
+    "adminRegisterWithoutSecretBlockedStatus": 403,
+    "invalidPasswordStatus": 401,
+    "expiredJwtRejectedStatus": 401,
+    "forgedJwtRejectedStatus": 401,
+    "oauthExchangeFirstStatus": 200,
+    "oauthExchangeReplayStatus": 401,
+    "oauthParallel5xExchangeDist": {
+      "200": 1,
+      "401": 4
+    },
+    "oauthSetupRoleEscalationBlockedStatus": 400,
+    "oauthSetupValidStudentStatus": 200,
+    "oauthAtomicStudentProfileCreated": true,
+    "rbac": {
+      "studentBlockedFromPostJobStatus": 403,
+      "studentBlockedFromAdminStatsStatus": 403,
+      "recruiterBlockedFromAdminStatsStatus": 403,
+      "adminAllowedOnAdminStatsStatus": 200,
+      "recruiterBlockedFromStudentApplyStatus": 403,
+      "nonOwnerRecruiterBlockedFromPatchJobStatus": 403
+    },
+    "concurrency25SimultaneousApplications": {
+      "requests": 25,
+      "wallTimeMs": 10584.72,
+      "httpDistribution": {
+        "201": 1,
+        "409": 24
+      },
+      "persistedPostgresRows": 1
+    }
+  },
+  "bullet2PostgresCompositeIndexes": {
+    "seededJobs": 201,
+    "seededApplications": 501,
+    "analyzeSucceeded": true,
+    "activeFeed": {
+      "usesCompositeIndex": true,
+      "hasSortNode": false,
+      "planLines": [
+        "Index Scan using \"jobs_isActive_createdAt_idx\" on jobs  (cost=0.14..14.24 rows=182 width=93) (actual time=0.015..0.082 rows=182 loops=1)",
+        "  Index Cond: (\"isActive\" = true)",
+        "  Buffers: shared hit=9",
+        "Planning:",
+        "  Buffers: shared hit=56",
+        "Planning Time: 0.318 ms",
+        "Execution Time: 0.122 ms"
+      ]
+    },
+    "recruiterPostings": {
+      "usesCompositeIndex": true,
+      "hasSortNode": false,
+      "planLines": [
+        "Index Scan using \"jobs_recruiterId_createdAt_idx\" on jobs  (cost=0.27..18.79 rows=201 width=66) (actual time=0.027..0.096 rows=201 loops=1)",
+        "  Index Cond: (\"recruiterId\" = 'cmxhpgon60002uryk14t0k8ds'::text)",
+        "  Buffers: shared hit=11",
+        "Planning Time: 0.091 ms",
+        "Execution Time: 0.131 ms"
+      ]
+    },
+    "jobApplicantsSortedByScore": {
+      "usesCompositeIndex": true,
+      "hasSortNode": false,
+      "planLines": [
+        "Index Scan using \"applications_jobId_matchScore_idx\" on applications  (cost=0.27..4.00 rows=5 width=64) (actual time=0.018..0.020 rows=5 loops=1)",
+        "  Index Cond: (\"jobId\" = 'cmxhph8u0001rurykvfgosy6l'::text)",
+        "  Buffers: shared hit=3",
+        "Planning:",
+        "  Buffers: shared hit=53",
+        "Planning Time: 0.342 ms",
+        "Execution Time: 0.054 ms"
+      ]
+    }
+  },
+  "bullet5Matcher10kBenchmark": {
+    "pairsPerRun": 10000,
+    "runs": 10,
+    "concreteWeightFormulaCheckExpected58": 58,
+    "determinismMismatches": 0,
+    "referenceMismatches": 0,
+    "preparedParityMismatches": 0,
+    "calculateMatchScore10kPairsMs": {
+      "n": 10,
+      "minMs": 5.67,
+      "p50Ms": 6.35,
+      "p95Ms": 8.55,
+      "p99Ms": 8.55,
+      "maxMs": 8.55,
+      "meanMs": 6.86
+    },
+    "runsRawMs": [
+      5.899,
+      5.976,
+      7.978,
+      6.355,
+      7.95,
+      5.738,
+      5.987,
+      8.55,
+      5.671,
+      8.539
+    ],
+    "calculateMatchScoreFromPrepared10kPairsMs": {
+      "n": 10,
+      "minMs": 2.25,
+      "p50Ms": 2.4,
+      "p95Ms": 4.64,
+      "p99Ms": 4.64,
+      "maxMs": 4.64,
+      "meanMs": 2.83
+    },
+    "preparedRunsRawMs": [
+      4.64,
+      2.382,
+      2.672,
+      2.551,
+      2.354,
+      4.333,
+      2.395,
+      2.403,
+      2.252,
+      2.312
+    ]
+  }
+}
