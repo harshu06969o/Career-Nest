@@ -12,7 +12,7 @@
  *   * "I am a Recruiter" -> Navigates to `/auth`
  *   * "Placement Cell? Admin Login" -> Navigates to `/auth`
  * - Displays a feature trust strip (AI Skill Matching, Student First, Real-time ATS)
- *   and platform metrics (<50ms match latency, 3 role architecture).
+ *   and platform architecture summary (in-memory match scoring, 3-role architecture).
  * 
  * DESIGN SYSTEM IMPLEMENTATION:
  * - Ambient gradient lighting and subtle dot-grid background texture.

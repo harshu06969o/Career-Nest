@@ -8,20 +8,24 @@
  * - Handles Student profile retrieval and updates (name, college, CGPA, experience).
  * - Handles Recruiter profile retrieval and updates (company name, designation).
  * - Orchestrates the async Resume Upload pipeline:
- *   1. Receives Cloudinary-hosted PDF URL from Multer middleware.
- *   2. Saves the initial URL to the database.
- *   3. Enqueues a background job in BullMQ for AI parsing.
- *   4. Returns HTTP 202 Accepted immediately so the client UI stays ultra-fast.
+ *   1. `GET /api/student/resume-signature`: Issues a short-lived Cloudinary signature + HMAC-SHA256 `uploadToken`.
+ *   2. Browser uploads the PDF directly to Cloudinary CDN (no Express memory bottleneck).
+ *   3. `POST /api/student/resume`: Verifies `uploadToken`, user ownership, and `publicId` parity
+ *      (or streams multipart fallback buffer to Cloudinary), derives a deterministic BullMQ `jobId`,
+ *      and returns HTTP 202 Accepted immediately without waiting for heavy PDF parsing or Gemini AI.
+ *   4. `GET /api/student/resume-status/:jobId`: Returns owner-scoped BullMQ job progress/state.
  * 
  * SECURITY & DATA ISOLATION:
- * - All queries strictly use `req.user.userId` extracted from the verified JWT.
- * - A user can NEVER view or update another user's profile through these routes.
+ * - All queries and upload intents strictly bind `req.user.userId` from the verified JWT.
+ * - Stored `resumeUrl` values are signed via `signCloudinaryResumeDeliveryUrl` on read so browsers
+ *   can open PDFs even when Cloudinary blocks unsigned `.pdf` edge CDN delivery (`HTTP 401` ACL).
+ * - A user can NEVER view another user's profile or poll another user's resume job.
  * 
  * CONNECTS TO:
  * - Prisma Client (`../config/prismaClient.js`): PostgreSQL ORM for DB read/write
- * - BullMQ Queue (`../config/bullmq.js`): Enqueues 'parse-resume' background job
- * - Cloudinary: Pre-uploaded PDF storage (managed via upload.middleware.ts)
- * - Resume Parser Worker (`../workers/resumeParser.worker.ts`): Consumes the enqueued job
+ * - BullMQ Queue (`../config/bullmq.js`): Enqueues deterministic 'parse-resume' jobs
+ * - Security Service (`../services/resumeUploadSecurity.service.js`): HMAC upload tokens & URL signing
+ * - Resume Parser Worker (`../workers/resumeParser.worker.ts`): Validates PDF bytes, parses via Gemini, and persists URL
  * ============================================================================
  */
 
@@ -300,6 +304,7 @@ export async function handleGetResumeStatus(
   const queue = deps?.queue ?? resumeQueue;
   try {
     const job = await queue.getJob(jobId.trim());
+    // Ownership guard: return 404 (not 403) so attackers cannot enumerate whether foreign jobIds exist
     if (!job || (job.data as { userId?: string })?.userId !== req.user.userId) {
       res.status(404).json({ success: false, message: 'Resume processing job not found.' });
       return;
@@ -408,6 +413,7 @@ export async function handleUploadResume(
   }
 
   try {
+    // Deterministic jobId collapses concurrent retries carrying the same token into one BullMQ job
     const tEnqueue0 = performance.now();
     const job = await queue.add(
       'parse-resume',

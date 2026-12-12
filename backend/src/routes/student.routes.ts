@@ -9,18 +9,17 @@
  * - Enforces role-based access control (RBAC):
  *   * Student routes require role 'STUDENT'
  *   * Recruiter routes require role 'RECRUITER'
- * - Chains multipart upload middleware (`uploadResumeSingle`) for resume uploads.
+ * - Chains optional multipart fallback middleware (`uploadResumeOptional`) only for legacy form-data uploads.
  * 
- * MIDDLEWARE EXECUTION PIPELINE FOR RESUME UPLOAD:
- * 1. `verifyToken`: Decodes & validates JWT, attaches user context to `req.user`.
- * 2. `requireRole(['STUDENT'])`: Ensures only students can upload resumes.
- * 3. `uploadResumeSingle`: Inspects PDF MIME type, verifies <= 5MB limit,
- *    and streams the file buffer to Cloudinary.
- * 4. `uploadResume`: Controller saves URL to DB, enqueues BullMQ job, responds 202.
+ * PRIMARY RESUME INGESTION FLOW (DIRECT CLOUDINARY + BACKGROUND WORKER):
+ * 1. `GET /api/student/resume-signature`: Issues Cloudinary upload signature + HMAC `uploadToken`.
+ * 2. Browser uploads the PDF directly to Cloudinary CDN without buffering through Express.
+ * 3. `POST /api/student/resume`: `verifyToken` -> `requireRole(['STUDENT'])` -> `uploadResumeOptional` (pass-through for JSON) -> `uploadResume` verifies `uploadToken`, enqueues deterministic BullMQ job, and returns HTTP 202.
+ * 4. Background worker verifies real PDF bytes, parses via Gemini, saves verified `resumeUrl`, and emits Socket.IO `resume:parsed`.
  * 
  * CONNECTS TO:
  * - Auth Middleware (`../middlewares/auth.middleware.js`): verifyToken, requireRole
- * - Upload Middleware (`../middlewares/upload.middleware.js`): uploadResumeSingle
+ * - Upload Middleware (`../middlewares/upload.middleware.js`): uploadResumeOptional (multipart fallback)
  * - Student Controller (`../controllers/student.controller.js`): Handler implementations
  * ============================================================================
  */

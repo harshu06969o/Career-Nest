@@ -11,8 +11,8 @@
  *   3. Cross-Origin Resource Sharing (CORS) with frontend whitelist
  *   4. JSON Body Parsing
  *   5. HTTP Request Logging (Morgan)
- *   6. Ephemeral Session & Passport OAuth Handshake
- *   7. Global Denial-of-Service / Brute-Force Rate Limiting
+ *   6. Stateless Passport OAuth Strategy Initialization (zero server sessions)
+ *   7. Split IP Rate Limiting (stricter `/api/auth` limit + general API limit)
  * - Mounts all modular API routers (`/api/auth`, `/api/student`, `/api/jobs`, etc.).
  * - Exposes `/api/health` for automated uptime monitoring and Docker health checks.
  * 
@@ -112,7 +112,7 @@ app.use(passport.initialize());
 // 5. GLOBAL RATE LIMITING
 // ============================================================================
 
-// Protects all API endpoints from abusive traffic and brute-force attacks (100 reqs / 15 mins)
+// Protects all API endpoints from abusive traffic (default: 1000 reqs / 15 mins per IP; override via RATE_LIMIT_MAX)
 app.use(globalRateLimiter);
 
 // ============================================================================
@@ -135,6 +135,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
 // 7. MOUNT MODULAR API ROUTERS
 // ============================================================================
 
+// Mount tighter brute-force rate limit (default: 30 reqs / 15 mins) on authentication endpoints
 app.use('/api/auth', authRateLimiter, authRoutes);
 app.use('/api/student', studentRoutes);
 app.use('/api/jobs', jobRoutes);

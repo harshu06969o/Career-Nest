@@ -27,10 +27,16 @@
  * 4. Acoustic Notifications:
  *    - Plays an audio chime (`playNotificationChime()`) when a message arrives from
  *      the other participant.
+ * 5. Optimistic Messaging & Cross-Conversation Isolation:
+ *    - Displays messages immediately using a client `tempId` (`status: 'sending'`),
+ *      reconciles HTTP response vs Socket.IO `chat:message` via `chatMessageUtils.ts`
+ *      regardless of arrival order, retries failures with the exact same `tempId`,
+ *      and scopes pending/failed drafts per conversation using `activeConvIdRef`.
  * 
  * CONNECTS TO:
  * - Axios Client (`../lib/axios.ts`): REST endpoints (`/chat/conversations`, `/chat/conversations/:id/messages`)
  * - Socket Client (`../lib/socket.ts`): Real-time WebSocket connection
+ * - Chat Message Utils (`./chatMessageUtils.ts`): Pure optimistic reconciliation & isolation
  * - Auth Store (`../store/authStore.ts`): Current user metadata
  * - Notification Bell (`./NotificationBell.tsx`): Audio chime synthesis
  * ============================================================================
@@ -197,7 +203,9 @@ export default function LiveChatDrawer({
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const subscribedPeersRef = useRef<Set<string>>(new Set());
+  // Track currently viewed conversation via ref so slow async HTTP callbacks never mutate the wrong chat
   const activeConvIdRef = useRef<string | null>(null);
+  // Keep unsent/failed optimistic drafts isolated per conversationId when switching threads
   const pendingDraftsByConvRef = useRef<Map<string, ChatMessage[]>>(new Map());
 
   // Always keep activeConvIdRef synchronized with currently visible active conversation

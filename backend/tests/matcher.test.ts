@@ -1,3 +1,9 @@
+/**
+ * Unit Tests for the Deterministic Candidate-Job Matching Engine (`matcher.service.ts`).
+ * Verifies 70% skill recall, 15% CGPA weight (non-blocking gate), 15% proportional
+ * experience, alias normalization, NaN/negative edge cases, and `prepareStudentMatcher` parity.
+ */
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

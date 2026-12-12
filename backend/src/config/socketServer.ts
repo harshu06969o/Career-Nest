@@ -25,6 +25,7 @@ let io: SocketIOServer | null = null;
  */
 const userSockets = new Map<string, Set<string>>();
 
+// Reject non-alphanumeric IDs (such as colons `:` or spaces) to prevent Socket.IO room-prefix injection
 const SAFE_ENTITY_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
 
 export function isValidEntityId(id: string | undefined): id is string {
@@ -133,6 +134,7 @@ export function initSocketServer(
       credentials: true,
     },
     transports: ['websocket', 'polling'],
+    // Disable per-frame zlib compression so fan-out across 2,000+ sockets stays low-CPU and low-latency
     perMessageDeflate: false,
   });
 
@@ -171,7 +173,7 @@ export function initSocketServer(
     // 1. Join private notification room
     socket.join(`user:${userId}`);
 
-    // 2. Register socket ID in presence map & notify subscribed peers only (0 -> 1 transition)
+    // 2. Register socket ID in presence map & notify subscribed peers only on state transitions (0 -> 1 offline-to-online)
     const wasOffline = !userSockets.has(userId) || (userSockets.get(userId)?.size ?? 0) === 0;
 
     if (!userSockets.has(userId)) {

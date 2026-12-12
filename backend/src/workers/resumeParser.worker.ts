@@ -4,7 +4,8 @@
  *
  * Security & Performance Pipeline:
  * 1. Verifies expected Cloudinary publicId ownership + authoritative resource metadata (`raw`, <= 5 MB).
- * 2. Downloads PDF bytes strictly from authoritative `https://res.cloudinary.com/...` URL
+ * 2. Downloads PDF bytes strictly from pinned `https://res.cloudinary.com/...` URLs
+ *    (falling back on HTTP 401/403 PDF ACL blocks to signed `api.cloudinary.com` download URLs)
  *    with `redirect: 'manual'`, 15s timeout, and cumulative 5 MB byte cap.
  * 3. Validates real `%PDF-` signature + `pdf-parse` document integrity BEFORE Gemini runs.
  * 4. Throws `UnrecoverableError` immediately on invalid/disguised/corrupt files (0 retries, 0 Gemini calls).

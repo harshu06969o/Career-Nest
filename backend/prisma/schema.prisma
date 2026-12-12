@@ -186,7 +186,7 @@ model ChatMessage {
   id             String    @id @default(cuid())
   conversationId String                         // Foreign key to Conversation.id
   senderId       String                         // Foreign key to User.id of the sender
-  clientMsgId    String?                        // Optional client-generated tempId for idempotent retry deduplication
+  clientMsgId    String?                        // Client-generated tempId for idempotency (nullable solely for pre-migration legacy rows)
   content        String                         // Message text content
   isRead         Boolean   @default(false)      // Whether recipient has read the message (for double checkmarks)
   readAt         DateTime?                      // Exact timestamp when read
@@ -197,6 +197,7 @@ model ChatMessage {
   sender       User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   // Constraints & Indexes:
+  // Compound unique key deduplicates concurrent retries carrying the same tempId without creating duplicate rows.
   @@unique([conversationId, senderId, clientMsgId])
   @@index([conversationId, createdAt])
   @@map("chat_messages")

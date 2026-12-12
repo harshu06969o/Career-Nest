@@ -1,7 +1,17 @@
 /**
- * @file resumeUploadSecurity.service.ts
- * @description Signed HMAC-SHA256 upload-token issuance/verification (API layer)
- * and authoritative Cloudinary metadata + bounded binary PDF verification (Worker layer).
+ * ============================================================================
+ * RESUME UPLOAD SECURITY & WORKER FIREWALL (resumeUploadSecurity.service.ts)
+ * ============================================================================
+ *
+ * WHAT THIS FILE DOES:
+ * Separates fast HTTP admission (<1ms crypto checks) from heavy binary verification
+ * inside the background BullMQ worker so neither speed nor security is compromised:
+ *
+ * 1. Constants, Signing Keys & Test Overrides
+ * 2. Binary PDF Content Verification (`%PDF-` magic bytes + `pdf-parse` text integrity)
+ * 3. API-Layer HMAC-SHA256 Upload Tokens & Deterministic Job IDs
+ * 4. Worker-Layer Cloudinary Metadata Checks, Signed Delivery URLs & SSRF Download Firewall
+ * ============================================================================
  */
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -125,6 +135,10 @@ function getUploadTokenSigningKey(): Buffer {
     .digest();
 }
 
+// ============================================================================
+// 2. BINARY PDF CONTENT VERIFICATION
+// ============================================================================
+
 /**
  * Checks that buffer starts with valid `%PDF-1.x` or `%PDF-2.0` magic bytes.
  */
@@ -164,6 +178,10 @@ export async function verifyPdfBufferContent(
     await parser.destroy().catch(() => {});
   }
 }
+
+// ============================================================================
+// 3. API-LAYER HMAC UPLOAD TOKENS & DETERMINISTIC BULLMQ JOB IDS
+// ============================================================================
 
 /**
  * Derives a colon-free deterministic BullMQ jobId from a token nonce so duplicate
@@ -473,6 +491,10 @@ export function verifySignedUploadRequest(params: {
     jobId: deriveDeterministicResumeJobId(parsedPayload.nonce),
   };
 }
+
+// ============================================================================
+// 4. WORKER CLOUDINARY METADATA, SIGNED VIEWING URLS & SSRF DOWNLOAD FIREWALL
+// ============================================================================
 
 /**
  * Fetches authoritative Cloudinary resource metadata for a server-issued `publicId`.

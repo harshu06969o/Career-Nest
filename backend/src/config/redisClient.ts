@@ -3,10 +3,12 @@
  * @description Redis Client Instance & Configurable Read Pool for Cache-Aside & Short-Lived Tokens.
  *
  * Fault Tolerance & Graceful Degradation:
- * - Preserves `commandTimeout: 1_000` so Redis stalls never hang HTTP requests silently:
- *   `safeRedis*` helpers catch errors and fall back cleanly to PostgreSQL.
- * - Optional persistent read-client pool eliminates single-socket TLS head-of-line queuing under
- *   concurrent cache hits when enabled (`REDIS_READ_POOL_SIZE` / `setRedisReadPoolSize`).
+ * - Preserves `commandTimeout: 1_000` (overridable via `REDIS_COMMAND_TIMEOUT_MS`) so Redis
+ *   stalls never hang HTTP requests silently: `safeRedis*` helpers fall back cleanly to PostgreSQL.
+ * - Uses `keepAlive: 15_000` and `enableReadyCheck: false` to prevent idle cloud TLS socket drops
+ *   and avoid redundant `INFO` handshake round-trips on connect/reconnect.
+ * - Defaults `REDIS_READ_POOL_SIZE` to `1` (empirically faster and zero-fallback vs `poolSize=4`
+ *   on Upstash TLS; still configurable `1..8` via `setRedisReadPoolSize` / env var).
  */
 
 import { Redis } from 'ioredis';

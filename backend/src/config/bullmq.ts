@@ -10,11 +10,11 @@
  * takes 3 to 5 seconds. If we did that inside the HTTP request, the student's browser would freeze
  * waiting for a response.
  *
- * Instead, the upload endpoint:
- *   1. Uploads the file to Cloudinary in memory.
- *   2. Adds a job `{ resumeUrl, userId }` to `resumeQueue`.
- *   3. Returns HTTP 202 (Accepted) to the user immediately in <150ms!
- *   4. A BullMQ background worker (`resumeParser.worker.ts`) processes the job asynchronously.
+ * Instead of processing heavy PDFs inside an HTTP request:
+ *   1. The browser fetches a short-lived Cloudinary signature + HMAC `uploadToken` (`GET /api/student/resume-signature`).
+ *   2. The browser uploads the PDF directly to Cloudinary CDN (saving Express server RAM & bandwidth).
+ *   3. `POST /api/student/resume` verifies the signed `uploadToken`, enqueues a deterministic BullMQ `jobId`, and returns HTTP 202 Accepted (~191 ms p50 over remote TLS).
+ *   4. A BullMQ background worker (`resumeParser.worker.ts`) verifies the actual PDF binary bytes, extracts text, parses skills with Gemini, persists the URL, and notifies the browser via Socket.IO.
  */
 
 import { Queue, QueueEvents, type JobsOptions } from 'bullmq';
@@ -39,7 +39,7 @@ export const RESUME_JOB_DEFAULT_OPTIONS: JobsOptions = {
   removeOnFail: { age: 86_400 },
 };
 
-// BullMQ requires dedicated Redis connection instances with maxRetriesPerRequest set to null.
+// Note: `enableReadyCheck: false` skips extra `INFO` calls at connect; `keepAlive` prevents idle cloud TLS drops.
 // `lazyConnect: true` avoids opening background sockets solely from importing controllers in tests.
 export const bullRedis = new Redis(redisUrl, {
   maxRetriesPerRequest: null,

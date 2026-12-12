@@ -6,7 +6,7 @@
  * This service calculates the compatibility match score (0% to 100%) between
  * a student's profile and a job posting's requirements.
  *
- * Algorithmic Efficiency ($O(1)$ in-memory execution):
+ * Algorithmic Efficiency ($O(S)$ linear in skill count $S$, in-memory execution):
  *   - Runs entirely in Node.js RAM using pre-parsed database fields.
  *   - Incurs ZERO external API calls, ZERO network latency, and ZERO costs.
  *   - Can evaluate millions of candidate-job matches per second.

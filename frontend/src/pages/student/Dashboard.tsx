@@ -551,6 +551,7 @@ export default function StudentDashboard() {
 
     setUploading(true);
     try {
+      // Step 1: Request short-lived Cloudinary upload signature + HMAC-signed `uploadToken`
       const sigRes = await api.get<{
         data: {
           apiKey: string;
@@ -565,6 +566,7 @@ export default function StudentDashboard() {
       }>('/student/resume-signature');
 
       const sig = sigRes.data.data;
+      // Step 2: Upload raw PDF directly from browser to Cloudinary CDN (never touches Express memory)
       const cloudFormData = new FormData();
       cloudFormData.append('file', file);
       cloudFormData.append('api_key', sig.apiKey);
@@ -587,6 +589,7 @@ export default function StudentDashboard() {
         throw new Error('Cloudinary did not return a secure file URL.');
       }
 
+      // Step 3: Submit verified publicId + HMAC uploadToken to enqueue BullMQ worker (returns HTTP 202)
       const enqueueRes = await api.post<{
         data: { jobId: string; status: string };
       }>('/student/resume', {

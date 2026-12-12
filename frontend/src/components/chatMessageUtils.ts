@@ -1,6 +1,22 @@
 /**
- * Pure state-reconciliation utilities for optimistic chat delivery, deduplication,
- * failed-send retry handling, and reconnection history merging.
+ * ============================================================================
+ * OPTIMISTIC CHAT STATE UTILITIES (chatMessageUtils.ts)
+ * ============================================================================
+ *
+ * WHAT THIS FILE DOES:
+ * - Pure, framework-free state transitions for optimistic messaging in `LiveChatDrawer`:
+ *   1. `createOptimisticMessage`: Renders user input instantly using a client `tempId` (`status: 'sending'`).
+ *   2. `upsertReconciledMessage`: Reconciles `tempId` with the persisted Postgres `id` cleanly
+ *      whether the HTTP response OR the Socket.IO `chat:message` broadcast arrives first.
+ *   3. `markOptimisticMessageFailed` / `Retrying`: Prevents late HTTP errors from overwriting
+ *      messages already confirmed `'sent'` via Socket.IO, and retries under the same `tempId`.
+ *   4. `reconcileScopedHistoryFetch` / `HttpSuccess` / `HttpFailure`: Drops stale async
+ *      responses if the user switched conversations mid-flight.
+ *
+ * CONNECTS TO:
+ * - `LiveChatDrawer.tsx`: Consumes all reconciliation helpers
+ * - `frontend/tests/chatMessageUtils.test.ts`: Tests every race condition offline
+ * ============================================================================
  */
 
 export interface ChatSender {

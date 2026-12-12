@@ -424,24 +424,27 @@ career-nest/
 ├── README.md
 ├── screenshots/                   # UI captures embedded above
 ├── backend/
+│   ├── README.md                  # Backend folder map, beginner reading order & request traces
 │   ├── prisma/
 │   │   ├── schema.prisma          # 8 models, enums, composite indexes & unique constraints
 │   │   └── migrations/            # 4 versioned SQL migrations
 │   ├── src/
-│   │   ├── config/                # prismaClient, redisClient (read pool), bullmq, socketServer, passport
+│   │   ├── config/                # prismaClient, redisClient (persistent TLS + optional pool), bullmq, socketServer, passport
 │   │   ├── controllers/           # auth, student, job, eligibility, chat, notification
 │   │   ├── middlewares/           # auth.middleware (JWT/RBAC), rateLimiter, upload.middleware
 │   │   ├── routes/                # Express 5 route modules
 │   │   ├── services/              # jobCache (gzip/singleflight), resumeUploadSecurity, matcher, llm, notification
 │   │   ├── workers/               # resumeParser.worker.ts (BullMQ consumer)
 │   │   ├── app.ts                 # Express pipeline & router mounting
-│   │   └── server.ts              # Unified HTTP + Socket.IO + BullMQ worker bootstrap
+│   │   ├── bootstrap.ts           # Non-blocking HTTP/Socket/Worker startup & graceful shutdown
+│   │   └── server.ts              # Production process entrypoint
 │   ├── tests/                     # 6 offline unit test suites (34 tests)
-│   ├── benchmarks/                # 4 curated benchmark harnesses + benchmarks/README.md
+│   ├── benchmarks/                # 4 curated benchmark harnesses + results/ + README.md
 │   ├── .env.example
 │   ├── package.json
 │   └── tsconfig.json
 └── frontend/
+    ├── README.md                  # Frontend folder map, beginner reading order & key UI patterns
     ├── src/
     │   ├── components/            # LiveChatDrawer, chatMessageUtils, NotificationBell, Layout, ProfilePanel, etc.
     │   ├── lib/                   # axios (Bearer interceptor), socket (reconnect client), cn

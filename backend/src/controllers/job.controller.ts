@@ -17,11 +17,11 @@
  * 1. Zero-Recurring-Token AI Strategy:
  *    - The AI parses the job description ONCE at creation time.
  *    - Extracted skills, minimum CGPA, and experience are saved to PostgreSQL.
- *    - All future applicant matching runs locally in $O(1)$ memory without invoking LLMs.
- * 2. Cache-Aside Pattern (Redis):
- *    - Reads check Redis first (`jobs:all`). On cache miss, fetch from PostgreSQL and prime Redis.
- *    - Writes invalidate the cached list (`DEL jobs:all`) to maintain data freshness.
- *    - Safe fallback: If Redis is offline, requests seamlessly degrade to PostgreSQL.
+ *    - All future applicant matching runs locally in `O(S)` memory without invoking LLMs.
+ * 2. Gzip Cache-Aside Pattern (Redis + Singleflight + Lua Epoch):
+ *    - Reads check Redis first (`jobs:all`). Cache hits return prebuilt gzip/JSON buffers directly without re-stringifying.
+ *    - Writes invalidate the cached list atomically via Lua/MULTI (`INCR jobs:epoch` + `DEL jobs:all`).
+ *    - Safe fallback: If Redis is offline or times out, requests fail open seamlessly to PostgreSQL.
  * 
  * CONNECTS TO:
  * - Prisma Client (`../config/prismaClient.js`): Database queries

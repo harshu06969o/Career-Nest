@@ -7,8 +7,9 @@
  * - Manages direct 1-on-1 messaging between Recruiters and Shortlisted Candidates.
  * - Enforces strict participant security (only the recruiter or student involved can access).
  * - Tracks unread message counts per conversation.
- * - Broadcasts messages instantly via Socket.io to the conversation room.
- * - Dispatches in-app notification records and unread badge increments to the recipient.
+ * - Enforces idempotency (`tempId`/`clientMsgId` + PostgreSQL compound unique key) and
+ *   atomic persistence (`ChatMessage` + `Conversation` + `Notification` inside `prisma.$transaction`)
+ *   so Socket.IO broadcasts fire strictly after commit.
  * 
  * CORE ARCHITECTURAL INVARIANT:
  * - A conversation is ONLY provisioned when an application status becomes `SHORTLISTED`.
@@ -490,6 +491,8 @@ export async function handleSendMessage(
     let notif;
 
     try {
+      // Persist message, bump conversation recency, and create recipient notification atomically
+      // so Socket.IO broadcasts NEVER fire for partially written or rolled-back messages.
       const txResult = await db.$transaction(async (tx) => {
         const createdMessage = await tx.chatMessage.create({
           data: {
