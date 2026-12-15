@@ -20,12 +20,10 @@
  *   markdown fences, hallucinations, and conversational chatter.
  */
 
-import { readFile } from 'node:fs/promises';
 import { GoogleGenAI, Type } from '@google/genai';
 import { PDFParse } from 'pdf-parse';
 import {
   PermanentResumeValidationError,
-  downloadValidatedCloudinaryPdf,
   verifyPdfBufferContent,
 } from './resumeUploadSecurity.service.js';
 
@@ -92,23 +90,6 @@ export async function extractTextFromPdfBuffer(pdfBuffer: Buffer): Promise<strin
     .trim();
 
   return cleanedText.slice(0, MAX_TEXT_CHARS);
-}
-
-/**
- * Reads a PDF file (from verified HTTPS Cloudinary URL or local filesystem path)
- * and extracts validated, normalized plaintext.
- */
-export async function extractTextFromPdf(filePathOrUrl: string): Promise<string> {
-  let pdfBuffer: Buffer;
-
-  if (filePathOrUrl.startsWith('http://') || filePathOrUrl.startsWith('https://')) {
-    const cloudName = process.env['CLOUDINARY_CLOUD_NAME']?.trim() ?? '';
-    pdfBuffer = await downloadValidatedCloudinaryPdf(filePathOrUrl, cloudName);
-  } else {
-    pdfBuffer = await readFile(filePathOrUrl);
-  }
-
-  return extractTextFromPdfBuffer(pdfBuffer);
 }
 
 // =============================================================================

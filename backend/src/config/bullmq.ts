@@ -80,7 +80,7 @@ export const resumeQueue = createResumeQueue(RESUME_QUEUE_NAME);
 // ── Lazy Queue Events Listener ────────────────────────────────────────────────
 let realQueueEvents: QueueEvents | null = null;
 
-export function getResumeQueueEvents(): QueueEvents {
+function getResumeQueueEvents(): QueueEvents {
   if (!realQueueEvents) {
     realQueueEvents = new QueueEvents(RESUME_QUEUE_NAME, {
       connection: bullEventsRedis,

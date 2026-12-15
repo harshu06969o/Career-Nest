@@ -8,6 +8,8 @@
 
 import rateLimit from 'express-rate-limit';
 
+const WINDOW_15_MIN_MS = 15 * 60 * 1000;
+
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
@@ -17,31 +19,34 @@ const isRateLimitBypassed = (): boolean =>
   process.env['NODE_ENV'] === 'test' || process.env['DISABLE_RATE_LIMIT'] === 'true';
 
 /**
- * Strict limiter for authentication endpoints (`/api/auth/login`, `/api/auth/register`).
+ * Factory that builds an IP-scoped Express rate limiter with shared 15-minute window defaults.
  */
-export const authRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: parsePositiveInt(process.env['AUTH_RATE_LIMIT_MAX'], 30),
-  skip: isRateLimitBypassed,
-  message: {
-    success: false,
-    message: 'Too many authentication attempts from this IP. Please try again after 15 minutes.',
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+function createIpRateLimiter(maxRequests: number, errorMessage: string) {
+  return rateLimit({
+    windowMs: WINDOW_15_MIN_MS,
+    max: maxRequests,
+    skip: isRateLimitBypassed,
+    message: {
+      success: false,
+      message: errorMessage,
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+}
 
 /**
- * General API rate limiter across all endpoints.
+ * Strict limiter for authentication endpoints (`/api/auth/*`) to block password brute-forcing.
  */
-export const globalRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: parsePositiveInt(process.env['RATE_LIMIT_MAX'], 1000),
-  skip: isRateLimitBypassed,
-  message: {
-    success: false,
-    message: 'Too many requests from this IP address. Please try again after 15 minutes.',
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+export const authRateLimiter = createIpRateLimiter(
+  parsePositiveInt(process.env['AUTH_RATE_LIMIT_MAX'], 30),
+  'Too many authentication attempts from this IP. Please try again after 15 minutes.',
+);
+
+/**
+ * General API rate limiter applied across all routes.
+ */
+export const globalRateLimiter = createIpRateLimiter(
+  parsePositiveInt(process.env['RATE_LIMIT_MAX'], 1000),
+  'Too many requests from this IP address. Please try again after 15 minutes.',
+);

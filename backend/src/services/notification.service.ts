@@ -1,6 +1,6 @@
 /**
  * @file notification.service.ts
- * @description Outbound Transactional Email (Nodemailer) & WhatsApp Alert Service.
+ * @description Outbound Transactional Email Service (Nodemailer).
  *
  * What is this service?
  * Handles off-platform communications when key events occur, such as when a student
@@ -135,41 +135,5 @@ export async function sendApplicationConfirmation(
   } catch (error) {
     // Log failure but DO NOT rethrow — ensures HTTP response remains successful
     console.error('[Notification] Failed to send confirmation email:', error);
-  }
-}
-
-/**
- * Optional WhatsApp alert dispatcher via Twilio API.
- * In development, simply logs to the console to preserve API credits.
- */
-export async function sendWhatsAppAlert(phoneNumber: string, message: string): Promise<void> {
-  if (process.env['NODE_ENV'] === 'production') {
-    const accountSid = process.env['TWILIO_ACCOUNT_SID'];
-    const authToken = process.env['TWILIO_AUTH_TOKEN'];
-    const fromNumber = process.env['TWILIO_PHONE_NUMBER'];
-
-    if (!accountSid || !authToken || !fromNumber) {
-      console.warn('[Notification] Twilio credentials missing — WhatsApp alert skipped.');
-      return;
-    }
-
-    try {
-      // Dynamic import keeps twilio as an optional dependency
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const twilioModule = (await import('twilio' as string)) as any;
-      const client = (twilioModule.default ?? twilioModule)(accountSid, authToken);
-
-      await client.messages.create({
-        from: `whatsapp:${fromNumber}`,
-        to: `whatsapp:${phoneNumber}`,
-        body: message,
-      });
-      console.log(`[Notification] WhatsApp alert dispatched to ${phoneNumber}`);
-    } catch (error) {
-      console.error('[Notification] Twilio WhatsApp dispatch error:', error);
-    }
-  } else {
-    // Development environment mock logger
-    console.log(`[MOCK WHATSAPP ALERT to ${phoneNumber}]: ${message}`);
   }
 }

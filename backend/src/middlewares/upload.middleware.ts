@@ -47,13 +47,6 @@ const upload = multer({
 });
 
 /**
- * Verifies the uploaded Buffer actually begins with the `%PDF-` magic header.
- */
-export function hasPdfMagicBytes(buffer: Buffer | undefined): boolean {
-  return hasPdfMagicHeader(buffer);
-}
-
-/**
  * Streams an in-memory PDF Buffer directly to Cloudinary `raw` storage (zero disk writes).
  */
 export function uploadPdfBufferToCloudinary(
@@ -89,7 +82,7 @@ export function uploadPdfBufferToCloudinary(
 /**
  * Wraps `upload.single('resume')` with JSON error normalization and magic-byte validation.
  */
-export const uploadResumeSingle = (req: Request, res: Response, next: NextFunction): void => {
+const uploadResumeSingle = (req: Request, res: Response, next: NextFunction): void => {
   upload.single('resume')(req, res, async (err: unknown) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {

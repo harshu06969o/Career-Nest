@@ -71,7 +71,7 @@ interface UpdateJobBody {
 /**
  * Normalized applicant response returned to the recruiter dashboard.
  */
-export interface ApplicantResponse {
+interface ApplicantResponse {
   id: string;
   matchScore: number | null;
   status: string;

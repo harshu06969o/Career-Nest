@@ -28,9 +28,11 @@ const startServer = async (): Promise<void> => {
       if (shuttingDown) return;
       shuttingDown = true;
       console.log(`[Server] Received ${signal}. Closing server gracefully...`);
+      // 5s safety ceiling so stuck sockets cannot hang process exit during Render redeploys
       const forceExitTimer = setTimeout(() => {
         process.exit(0);
       }, 5_000);
+      // .unref() lets Node exit right away if graceful shutdown finishes before 5 seconds
       if (typeof forceExitTimer.unref === 'function') {
         forceExitTimer.unref();
       }

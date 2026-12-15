@@ -200,7 +200,7 @@ export async function safeRedisSetex(
 /**
  * Safely deletes one or more Redis keys in a single round-trip.
  */
-export async function safeRedisDel(...keys: string[]): Promise<void> {
+async function safeRedisDel(...keys: string[]): Promise<void> {
   const validKeys = keys.filter((k) => k.length > 0);
   if (validKeys.length === 0) return;
 
@@ -216,7 +216,7 @@ export async function safeRedisDel(...keys: string[]): Promise<void> {
  * Queries PostgreSQL directly for active jobs ordered newest-first.
  * Uses the composite index `jobs_isActive_createdAt_idx` (`isActive, createdAt DESC`).
  */
-export async function fetchActiveJobsFromDb(): Promise<CachedJobRecord[]> {
+async function fetchActiveJobsFromDb(): Promise<CachedJobRecord[]> {
   if (activeDbFetcherOverride) {
     return activeDbFetcherOverride();
   }

@@ -14,7 +14,7 @@
  *   6. Stateless Passport OAuth Strategy Initialization (zero server sessions)
  *   7. Split IP Rate Limiting (stricter `/api/auth` limit + general API limit)
  * - Mounts all modular API routers (`/api/auth`, `/api/student`, `/api/jobs`, etc.).
- * - Exposes `/api/health` for automated uptime monitoring and Docker health checks.
+ * - Exposes `/api/health` for automated uptime monitoring and cloud load balancers.
  * 
  * WHY MIDDLEWARE ORDER MATTERS:
  * Express executes middleware sequentially from top to bottom.
@@ -121,7 +121,7 @@ app.use(globalRateLimiter);
 
 /**
  * GET /api/health
- * Lightweight health check endpoint for monitoring uptime, Docker containers, and load balancers.
+ * Lightweight health check endpoint for uptime monitors and cloud load balancers (Render).
  */
 app.get('/api/health', (_req: Request, res: Response) => {
   res.status(200).json({ 

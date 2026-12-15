@@ -28,7 +28,7 @@ const userSockets = new Map<string, Set<string>>();
 // Reject non-alphanumeric IDs (such as colons `:` or spaces) to prevent Socket.IO room-prefix injection
 const SAFE_ENTITY_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
 
-export function isValidEntityId(id: string | undefined): id is string {
+function isValidEntityId(id: string | undefined): id is string {
   return typeof id === 'string' && SAFE_ENTITY_ID_REGEX.test(id);
 }
 
@@ -91,7 +91,7 @@ export function isUserOnline(userId: string): boolean {
 /**
  * Returns an online status dictionary for an array of user IDs.
  */
-export function getOnlineUsers(userIds: string[]): Record<string, boolean> {
+function getOnlineUsers(userIds: string[]): Record<string, boolean> {
   const result: Record<string, boolean> = {};
   for (const id of userIds) {
     result[id] = isUserOnline(id);
@@ -420,12 +420,4 @@ export function emitToUser(userId: string, event: string, data: unknown): void {
   for (const socketId of socketIds) {
     ioInstance.to(socketId).emit(event, data);
   }
-}
-
-/**
- * Broadcasts an event globally to all connected users.
- */
-export function broadcastGlobal(event: string, data: unknown): void {
-  const ioInstance = getIO();
-  ioInstance.emit(event, data);
 }

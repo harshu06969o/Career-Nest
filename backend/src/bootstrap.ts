@@ -63,7 +63,7 @@ export interface StartedApplication {
 }
 
 /**
- * Parses `process.env.PORT` safely into a valid TCP port (1..65535).
+ * Parses `process.env.PORT` safely into a valid TCP port (0..65535, where 0 asks the OS for an ephemeral test port).
  */
 export function parseServerPort(rawPort: string | undefined, fallback = 5000): number {
   if (rawPort === undefined) return fallback;
@@ -135,6 +135,7 @@ export async function startApplication(
 
   // 2. Bind HTTP port immediately so cloud port scanners succeed without waiting on external TLS I/O
   await new Promise<void>((resolve, reject) => {
+    // Catch startup listen errors (such as EADDRINUSE) only until bound, then swap to runtime error handling
     const onBootError = (err: Error) => {
       reject(err);
     };

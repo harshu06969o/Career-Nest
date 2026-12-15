@@ -20,13 +20,13 @@ import { PDFParse } from 'pdf-parse';
 
 export const RESUME_FOLDER = 'careernest_resumes';
 export const MAX_RESUME_BYTES = 5 * 1024 * 1024; // 5 MB
-export const UPLOAD_TOKEN_TTL_SECONDS = 900; // 15 minutes
-export const RESUME_DOWNLOAD_TIMEOUT_MS = 15_000;
+const UPLOAD_TOKEN_TTL_SECONDS = 900; // 15 minutes
+const RESUME_DOWNLOAD_TIMEOUT_MS = 15_000;
 
 const SAFE_SUFFIX_REGEX = /^[A-Za-z0-9_-]+$/;
 const SAFE_NONCE_REGEX = /^[A-Za-z0-9_-]{16,128}$/;
 
-export interface SignedUploadTokenPayload {
+interface SignedUploadTokenPayload {
   v: 1;
   userId: string;
   expectedPublicId: string;
