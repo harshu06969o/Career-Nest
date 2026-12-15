@@ -6,7 +6,8 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer, type Server } from 'node:http';
 import type { Redis } from 'ioredis';
 
 import redisClient, {
@@ -126,6 +127,70 @@ describe('Cloud PaaS Startup & Redis Resilience', () => {
       assert.equal(res.status, 200);
     } finally {
       await running.shutdown();
+    }
+  });
+
+  it('binds before background work and shuts down while Redis is still connecting', { timeout: 3000 }, async () => {
+    let server: Server;
+    const steps: string[] = [];
+    const running = await startApplication({
+      host: '127.0.0.1',
+      port: 0,
+      attachSocketServer: http => { server = http; },
+      startResumeWorker: () => {
+        if (server.listening) steps.push('worker started');
+        return { close: async force => { steps.push(force ? 'worker forced' : 'worker drained'); } };
+      },
+      waitForRedisReady: () => {
+        if (server.listening) steps.push('warmup started');
+        return new Promise<boolean>(() => {}); // Simulate a stalled TLS handshake.
+      },
+      redis: {
+        ping: async () => 'PONG',
+        quit: async () => { throw new Error('Connection lost'); },
+        disconnect: () => { steps.push('redis disconnected'); },
+      },
+      disconnectReadPool: () => { steps.push('pool closed'); },
+      disconnectPrisma: async () => { steps.push('prisma closed'); },
+    });
+
+    try {
+      const response = await fetch(`http://127.0.0.1:${running.port}/api/health`);
+      assert.equal(response.status, 200);
+    } finally {
+      await running.shutdown();
+    }
+
+    assert.equal(running.httpServer.listening, false);
+    assert.deepEqual(steps.sort(), [
+      'pool closed', 'prisma closed', 'redis disconnected',
+      'warmup started', 'worker drained', 'worker started',
+    ]);
+  });
+
+  it('rejects an occupied port before starting Redis warmup or a worker', async () => {
+    const busy = createServer().listen(0, '127.0.0.1');
+    await once(busy, 'listening');
+    try {
+      const address = busy.address();
+      assert.ok(address && typeof address === 'object');
+      let backgroundStarted = false;
+      await assert.rejects(startApplication({
+        host: '127.0.0.1',
+        port: address.port,
+        attachSocketServer: () => undefined,
+        startResumeWorker: () => {
+          backgroundStarted = true;
+          throw new Error('Unexpected worker start');
+        },
+        waitForRedisReady: async () => {
+          backgroundStarted = true;
+          return false;
+        },
+      }), { code: 'EADDRINUSE' });
+      assert.equal(backgroundStarted, false);
+    } finally {
+      busy.close();
     }
   });
 

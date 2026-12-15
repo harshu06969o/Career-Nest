@@ -31,7 +31,7 @@ import {
 import { handleUploadResume } from '../src/controllers/student.controller.js';
 import { processResumeJob } from '../src/workers/resumeParser.worker.js';
 
-function buildMinimalValidPdfBuffer(bodyText = 'Harsh Chaturvedi TypeScript Node PostgreSQL Redis'): Buffer {
+function buildMinimalValidPdfBuffer(bodyText = 'Harsh Chaturvedi TypeScript Node PostgreSQL Redis') {
   const safeText = bodyText.replace(/[()\\]/g, '');
   const streamContent = `BT /F1 12 Tf 72 720 Td (${safeText}) Tj ET`;
   const objects = [
