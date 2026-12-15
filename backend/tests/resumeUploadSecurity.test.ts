@@ -28,7 +28,7 @@ import {
   setResumeDownloaderForTest,
   setResumeFetchForTest,
 } from '../src/services/resumeUploadSecurity.service.js';
-import { handleUploadResume } from '../src/controllers/student.controller.js';
+import { handleGetResumeStatus, handleUploadResume } from '../src/controllers/student.controller.js';
 import { processResumeJob } from '../src/workers/resumeParser.worker.js';
 
 function buildMinimalValidPdfBuffer(bodyText = 'Harsh Chaturvedi TypeScript Node PostgreSQL Redis') {
@@ -628,5 +628,54 @@ describe('Phase 1 Resume Upload Security, Token Deduplication & Worker Validatio
       if (prevSecret === undefined) delete process.env['CLOUDINARY_API_SECRET'];
       else process.env['CLOUDINARY_API_SECRET'] = prevSecret;
     }
+  });
+
+  it('returns 404 for another student without reading the private job state', async () => {
+    const app = express();
+    let reads = 0;
+    const queue = {
+      getJob: async () => ({
+        id: 'job1', data: { userId: studentA }, progress: 45,
+        getState: async () => { reads++; return 'active'; },
+      }),
+    };
+    app.get('/:jobId', (req, res) => {
+      req.user = { userId: studentB, role: 'STUDENT' };
+      return handleGetResumeStatus(req, res, { queue: queue as never });
+    });
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await new Promise<void>(resolve => server.once('listening', resolve));
+      const { port } = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${port}/job1`);
+      assert.equal(response.status, 404);
+      assert.equal(reads, 0);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('blocks a mismatched signed fallback and leaves transient provider errors retryable', async () => {
+    const issued = issueSignedUploadIntent(studentA);
+    const url = `https://res.cloudinary.com/${cloudName}/raw/upload/${issued.expectedPublicId}`;
+    let calls = 0;
+    setResumeFetchForTest(async (_url, options) => {
+      calls++;
+      assert.equal(options?.redirect, 'manual');
+      assert.ok(options?.signal);
+      return new Response(null, { status: 403 });
+    });
+    const otherId = issueSignedUploadIntent(studentB).expectedPublicId;
+    await assert.rejects(downloadValidatedCloudinaryPdf(url, cloudName, undefined, otherId), /HTTP 403/);
+    assert.equal(calls, 1);
+
+    setResumeFetchForTest(async () => new Response(null, { status: 503 }));
+    await assert.rejects(processResumeJob({
+      id: 'temporary', attemptsMade: 0, updateProgress: async () => {},
+      data: { userId: studentA, expectedPublicId: issued.expectedPublicId },
+    }, {
+      metadataInspector: async publicId => ({ publicId, secureUrl: url, bytes: 100, resourceType: 'raw' }),
+      parseResume: async () => { throw new Error('Gemini must not be reached'); },
+    }), error => error instanceof Error && !(error instanceof UnrecoverableError) && error.message.includes('503'));
   });
 });

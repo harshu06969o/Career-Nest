@@ -1,100 +1,95 @@
-/**
- * @file llm.service.ts
- * @description Google Gemini AI Structured Extraction Service & PDF Text Parser.
- *
- * Architecture & Zero Recurring Token Cost Strategy:
- *   1. Resume Ingestion (`parseResumeWithLLM`):
- *      When a student uploads a resume, Gemini extracts technical skills, CGPA,
- *      experience duration, and college name into a strictly validated JSON schema.
- *   2. Job Ingestion (`parseJobDescription`):
- *      When a recruiter submits an unstructured job description, Gemini extracts
- *      the required skills, min CGPA, and min experience ONCE.
- *   3. Zero Ongoing AI Invocations:
- *      All structured criteria are saved directly in PostgreSQL. Subsequent candidate
- *      matching and ranking never invoke Gemini again, executing locally in memory
- *      via `matcher.service.ts` with zero latency and zero API cost.
- *
- * Controlled Generation:
- *   We use `@google/genai` with `responseMimeType: 'application/json'` and `responseSchema`.
- *   This forces Gemini to generate token-by-token according to our exact schema, eliminating
- *   markdown fences, hallucinations, and conversational chatter.
- */
+/** Validate and bound the input before asking Gemini for structured resume or job data. */
+import { GoogleGenAI, Type, type Schema } from '@google/genai';
+import { PermanentResumeValidationError, verifyPdfBufferContent } from './resumeUploadSecurity.service.js';
 
-import { GoogleGenAI, Type } from '@google/genai';
-import { PDFParse } from 'pdf-parse';
-import {
-  PermanentResumeValidationError,
-  verifyPdfBufferContent,
-} from './resumeUploadSecurity.service.js';
-
-// =============================================================================
-// Interfaces & Schemas
-// =============================================================================
-
-/**
- * Structured data extracted from a student's resume PDF.
- */
 export interface ParsedResume {
-  skills: string[];          // Normalized technical skills array (e.g. ['react', 'node.js'])
-  experienceYears: number;   // Total professional experience in decimal years
-  projects: string[];        // Notable project titles
-  cgpa: number;              // Cumulative GPA on a 10.0 scale
-  college: string;           // Name of university or institute
+  skills: string[];
+  experienceYears: number;
+  projects: string[];
+  cgpa: number;
+  college: string;
 }
 
-/**
- * Structured hiring requirements extracted from a recruiter's job description.
- */
 export interface ParsedJobDescription {
-  requiredSkills: string[];  // Required technologies and competencies
-  minCgpa: number;           // Minimum required CGPA (0.0 if not specified)
-  minExperience: number;     // Minimum required years of experience
+  requiredSkills: string[];
+  minCgpa: number;
+  minExperience: number;
 }
 
-// Configurable Gemini model name (defaults to existing repo model)
 const GEMINI_MODEL = process.env['GEMINI_MODEL']?.trim() || 'gemini-3.1-flash-lite';
 
-// Token budget guard: 8,000 characters ≈ 2,000 tokens, well within free-tier limits
-const MAX_TEXT_CHARS = 8_000;
-
-// =============================================================================
-// Helper: PDF Text Extraction
-// =============================================================================
-
-/**
- * Validates binary PDF integrity and extracts cleaned plaintext directly from an in-memory Buffer.
- * Throws `PermanentResumeValidationError` if the payload is not a genuine, parseable PDF.
- */
-export async function extractTextFromPdfBuffer(pdfBuffer: Buffer): Promise<string> {
-  const validation = await verifyPdfBufferContent(pdfBuffer);
-  if (!validation.valid) {
-    throw new PermanentResumeValidationError(validation.reason);
-  }
-
-  const parser = new PDFParse({ data: pdfBuffer });
-  let rawText = '';
-
-  try {
-    const result = await parser.getText();
-    rawText = result.text;
-  } catch {
-    throw new PermanentResumeValidationError('Unable to extract readable text from corrupted PDF.');
-  } finally {
-    await parser.destroy().catch(() => {});
-  }
-
-  const cleanedText = rawText
-    .replace(/\r\n/g, '\n')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
-  return cleanedText.slice(0, MAX_TEXT_CHARS);
+function cleanText(text: string, limit: number) {
+  return text.replace(/\r\n/g, '\n').replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, limit);
 }
 
-// =============================================================================
-// Gemini Controlled Generation: Resume Schema & Prompts
-// =============================================================================
+export async function extractTextFromPdfBuffer(buffer: Buffer): Promise<string> {
+  const pdf = await verifyPdfBufferContent(buffer, true);
+  if (!pdf.valid) throw new PermanentResumeValidationError(pdf.reason);
+  return cleanText(pdf.text ?? '', 8_000);
+}
+
+async function generateJson(contents: string, systemInstruction: string, responseSchema: Schema) {
+  const apiKey = process.env['GEMINI_API_KEY'];
+  if (!apiKey) throw new Error('Server configuration error: GEMINI_API_KEY is missing from environment.');
+
+  const ai = new GoogleGenAI({ apiKey });
+  const response = await ai.models.generateContent({
+    model: GEMINI_MODEL,
+    contents,
+    config: {
+      systemInstruction,
+      responseSchema,
+      responseMimeType: 'application/json',
+      temperature: 0,
+      maxOutputTokens: 1024,
+    },
+  });
+
+  // Tolerate surrounding markdown, but never log private resume data on a parse failure.
+  const text = response.text;
+  if (!text) throw new Error('Gemini returned an empty response.');
+  const json = text.match(/\{[\s\S]*\}/)?.[0] ?? text;
+  try {
+    return JSON.parse(json) as Record<string, unknown>;
+  } catch {
+    throw new Error('Failed to parse AI response as JSON.');
+  }
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string');
+}
+
+function normalizeSkills(skills: string[]) {
+  return skills.map(skill => skill.toLowerCase().trim()).filter(Boolean);
+}
+
+export async function parseResumeWithLLM(rawText: string): Promise<ParsedResume> {
+  const result = await generateJson(
+    `Extract structured data from this resume:\n\n${rawText}`,
+    RESUME_SYSTEM_INSTRUCTION,
+    RESUME_RESPONSE_SCHEMA,
+  );
+  const { skills, experienceYears, projects, cgpa, college } = result ?? {};
+  if (!isStringList(skills) || !isStringList(projects) || typeof college !== 'string' ||
+      typeof experienceYears !== 'number' || typeof cgpa !== 'number') {
+    throw new Error('AI output did not match expected schema format.');
+  }
+  return { skills: normalizeSkills(skills), experienceYears, projects, cgpa, college };
+}
+
+export async function parseJobDescription(description: string): Promise<ParsedJobDescription> {
+  const result = await generateJson(
+    `Extract hiring requirements from this job description:\n\n${cleanText(description, 4_000)}`,
+    JOB_SYSTEM_INSTRUCTION,
+    JOB_RESPONSE_SCHEMA,
+  );
+  const { requiredSkills, minCgpa, minExperience } = result ?? {};
+  if (!isStringList(requiredSkills) || typeof minCgpa !== 'number' || typeof minExperience !== 'number') {
+    throw new Error('Job AI response schema mismatch.');
+  }
+  return { requiredSkills: normalizeSkills(requiredSkills), minCgpa, minExperience };
+}
 
 const RESUME_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -127,7 +122,6 @@ const RESUME_RESPONSE_SCHEMA = {
 };
 
 const RESUME_SYSTEM_INSTRUCTION = `You are a stateless resume-to-JSON compiler. Extract structured data from resume text.
-
 RULES:
 1. Output valid JSON matching the schema with zero markdown, zero code fences, and zero extra conversational text.
 2. skills: Extract ALL programming languages, frameworks, databases, cloud platforms, and DevOps tools mentioned. Normalize to lowercase.
@@ -152,81 +146,6 @@ RULES:
 6. Defaults:
    If a field cannot be found, return its empty default: [] for arrays, 0.0 for numbers, "" for strings.`;
 
-/**
- * Extracts structured candidate profile data from resume text using Gemini AI.
- *
- * @param rawText - Plaintext extracted from the candidate's PDF.
- * @returns Structured ParsedResume object.
- */
-export async function parseResumeWithLLM(rawText: string): Promise<ParsedResume> {
-  const apiKey = process.env['GEMINI_API_KEY'];
-  if (!apiKey) {
-    throw new Error('Server configuration error: GEMINI_API_KEY is missing from environment.');
-  }
-
-  const ai = new GoogleGenAI({ apiKey });
-
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: `Extract structured data from this resume:\n\n${rawText}`,
-    config: {
-      systemInstruction: RESUME_SYSTEM_INSTRUCTION,
-      responseMimeType: 'application/json',  // Enforces raw JSON output
-      responseSchema: RESUME_RESPONSE_SCHEMA, // Enforces exact schema at the decoding layer
-      temperature: 0,                         // Deterministic zero-variance output
-      maxOutputTokens: 1024,
-    },
-  });
-
-  const rawJson = response.text;
-  if (!rawJson) {
-    throw new Error('Gemini returned an empty response. The prompt may have triggered safety filters.');
-  }
-
-  // Parse JSON safely
-  let cleanedJson = rawJson.trim();
-  const match = cleanedJson.match(/\{[\s\S]*\}/);
-  if (match) {
-    cleanedJson = match[0];
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(cleanedJson);
-  } catch {
-    throw new Error(`Failed to parse AI response as JSON: ${rawJson.slice(0, 200)}`);
-  }
-
-  // Schema validation type guard
-  const record = parsed as Partial<ParsedResume>;
-  if (
-    !Array.isArray(record.skills) ||
-    typeof record.experienceYears !== 'number' ||
-    !Array.isArray(record.projects) ||
-    typeof record.cgpa !== 'number' ||
-    typeof record.college !== 'string'
-  ) {
-    throw new Error('AI output did not match expected schema format.');
-  }
-
-  // Normalize all skills to lowercase trimmed strings
-  const normalizedSkills = record.skills
-    .map((s) => s.toLowerCase().trim())
-    .filter((s) => s.length > 0);
-
-  return {
-    skills: normalizedSkills,
-    experienceYears: record.experienceYears,
-    projects: record.projects,
-    cgpa: record.cgpa,
-    college: record.college,
-  };
-}
-
-// =============================================================================
-// Gemini Controlled Generation: Job Description Schema & Prompts
-// =============================================================================
-
 const JOB_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -249,7 +168,6 @@ const JOB_RESPONSE_SCHEMA = {
 
 const JOB_SYSTEM_INSTRUCTION = `You are a technical recruiter and a job-description-to-JSON compiler.
 Extract all hiring requirements from the job description text.
-
 RULES:
 1. Output valid JSON matching the schema with zero markdown, zero code fences, and zero extra conversational text.
 2. requiredSkills: Extract all technical skills and tools. Normalize to lowercase canonical forms.
@@ -266,75 +184,3 @@ RULES:
    - "PostgreSQL" or "Postgres" -> "postgresql"
    - "MongoDB" or "Mongo" -> "mongodb"
 5. Defaults: minCgpa = 0.0 if not mentioned, minExperience = 0.0 if not mentioned.`;
-
-/**
- * Extracts structured hiring requirements from recruiter plaintext job description.
- * Executes ONCE at job creation time; results are saved to PostgreSQL.
- *
- * @param rawDescription - Plaintext job description entered by recruiter.
- * @returns Structured ParsedJobDescription object.
- */
-export async function parseJobDescription(rawDescription: string): Promise<ParsedJobDescription> {
-  const apiKey = process.env['GEMINI_API_KEY'];
-  if (!apiKey) {
-    throw new Error('Server configuration error: GEMINI_API_KEY is missing from environment.');
-  }
-
-  const ai = new GoogleGenAI({ apiKey });
-
-  const cleanedDescription = rawDescription
-    .replace(/\r\n/g, '\n')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, 4_000);
-
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: `Extract hiring requirements from this job description:\n\n${cleanedDescription}`,
-    config: {
-      systemInstruction: JOB_SYSTEM_INSTRUCTION,
-      responseMimeType: 'application/json',
-      responseSchema: JOB_RESPONSE_SCHEMA,
-      temperature: 0,
-      maxOutputTokens: 1024,
-    },
-  });
-
-  const rawJson = response.text;
-  if (!rawJson) {
-    throw new Error('Gemini returned an empty response for the job description.');
-  }
-
-  let cleanedJson = rawJson.trim();
-  const match = cleanedJson.match(/\{[\s\S]*\}/);
-  if (match) {
-    cleanedJson = match[0];
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(cleanedJson);
-  } catch {
-    throw new Error(`Failed to parse job AI response as JSON: ${rawJson.slice(0, 200)}`);
-  }
-
-  const record = parsed as Partial<ParsedJobDescription>;
-  if (
-    !Array.isArray(record.requiredSkills) ||
-    typeof record.minCgpa !== 'number' ||
-    typeof record.minExperience !== 'number'
-  ) {
-    throw new Error('Job AI response schema mismatch.');
-  }
-
-  const normalizedSkills = record.requiredSkills
-    .map((s) => s.toLowerCase().trim())
-    .filter((s) => s.length > 0);
-
-  return {
-    requiredSkills: normalizedSkills,
-    minCgpa: record.minCgpa,
-    minExperience: record.minExperience,
-  };
-}

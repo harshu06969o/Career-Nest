@@ -1,42 +1,22 @@
-/**
- * @file notification.service.ts
- * @description Outbound Transactional Email Service (Nodemailer).
- *
- * What is this service?
- * Handles off-platform communications when key events occur, such as when a student
- * successfully applies for a job.
- *
- * Architectural Invariant (Fire-and-Forget):
- *   Email delivery is secondary infrastructure. The database record is ALREADY committed
- *   before this function is triggered.
- *   If the SMTP server is down or credentials are not configured, this function logs the
- *   warning and returns safely. It NEVER throws or crashes the HTTP response cycle.
- */
-
+/** Optional SMTP confirmation. A delivery failure must not undo an application. */
 import nodemailer from 'nodemailer';
 
-// =============================================================================
-// Nodemailer SMTP Transporter (Singleton)
-// =============================================================================
-// Reuses the underlying SMTP connection pool across all outbound emails.
+const port = Number(process.env['SMTP_PORT'] ?? 587);
 const transporter = nodemailer.createTransport({
   host: process.env['SMTP_HOST'] ?? 'smtp.gmail.com',
-  port: Number(process.env['SMTP_PORT'] ?? 587),
-  secure: Number(process.env['SMTP_PORT'] ?? 587) === 465, // true for port 465 (SSL/TLS)
+  port,
+  secure: port === 465,
   auth: {
     user: process.env['SMTP_USER'] ?? '',
     pass: process.env['SMTP_PASS'] ?? '',
   },
 });
 
-/**
- * Builds a responsive, inline-styled HTML email confirmation.
- * Inline CSS is used because major email clients (Gmail, Outlook) strip external stylesheets.
- */
 function buildApplicationHtml(jobTitle: string, matchScore: number): string {
+  // The job title comes from a recruiter. Render it as text inside the email.
+  const title = jobTitle.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const scoreColor =
     matchScore >= 80 ? '#22c55e' : matchScore >= 60 ? '#f59e0b' : '#ef4444';
-
   return `
 <!DOCTYPE html>
 <html lang="en">
@@ -71,7 +51,7 @@ function buildApplicationHtml(jobTitle: string, matchScore: number): string {
                 <tr>
                   <td style="padding:20px;">
                     <p style="margin:0 0 4px;color:#94a3b8;font-size:12px;font-weight:600;text-transform:uppercase;">Position</p>
-                    <p style="margin:0;color:#1e293b;font-size:18px;font-weight:700;">${jobTitle}</p>
+                    <p style="margin:0;color:#1e293b;font-size:18px;font-weight:700;">${title}</p>
                   </td>
                 </tr>
               </table>
@@ -104,36 +84,24 @@ function buildApplicationHtml(jobTitle: string, matchScore: number): string {
   `.trim();
 }
 
-/**
- * Sends a transactional confirmation email to a candidate after applying.
- *
- * @param studentEmail - Recipient email address.
- * @param jobTitle - Title of the applied job.
- * @param matchScore - Algorithmic match percentage.
- */
 export async function sendApplicationConfirmation(
   studentEmail: string,
   jobTitle: string,
   matchScore: number,
 ): Promise<void> {
-  // If SMTP credentials are not configured, skip cleanly without throwing
   if (!process.env['SMTP_USER'] || !process.env['SMTP_PASS']) {
     console.warn('[Notification] SMTP credentials not set — skipping email dispatch.');
     return;
   }
-
   try {
-    const info = await transporter.sendMail({
+    await transporter.sendMail({
       from: `"CareerNest" <${process.env['SMTP_USER']}>`,
       to: studentEmail,
       subject: `✅ Application Confirmed: ${jobTitle} — CareerNest`,
       html: buildApplicationHtml(jobTitle, matchScore),
       text: `CareerNest — Application Confirmed for ${jobTitle}. Your match score: ${matchScore}%. Track status on your dashboard.`,
     });
-
-    console.log(`[Notification] Confirmation email delivered to ${studentEmail} (ID: ${info.messageId})`);
   } catch (error) {
-    // Log failure but DO NOT rethrow — ensures HTTP response remains successful
     console.error('[Notification] Failed to send confirmation email:', error);
   }
 }

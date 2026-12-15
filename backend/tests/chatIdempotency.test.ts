@@ -405,4 +405,24 @@ describe('Chat Idempotency, Validation, Conflict (409) & Transactional Persisten
     assert.equal(state.getMessages().filter((m) => m.id !== 'legacy_msg_1').length, 0);
     assert.equal(broadcasts.length, 0);
   });
+
+  it('rolls back the message if the conversation timestamp cannot be updated', async () => {
+    state.failNextConversation();
+    const body = { content: 'Please confirm', tempId: 'timestamp-retry' };
+    assert.equal((await postMessage(body)).status, 500);
+    assert.equal(state.getMessages().some(message => message.clientMsgId === body.tempId), false);
+    assert.equal(state.getNotifications().length, 0);
+    assert.equal(userEvents.length, 0);
+    assert.equal(broadcasts.length, 0);
+    assert.equal((await postMessage(body)).status, 201);
+    assert.equal(broadcasts.length, 1);
+  });
+
+  it('keeps identical client IDs independent across senders', async () => {
+    const body = { content: 'Hello', clientMsgId: 'shared-client-id' };
+    assert.equal((await postMessage(body, state.recruiterId)).status, 201);
+    assert.equal((await postMessage(body, state.studentId)).status, 201);
+    assert.equal(broadcasts.length, 2);
+    assert.deepEqual(state.getNotifications().map(n => n.userId), [state.studentId, state.recruiterId]);
+  });
 });

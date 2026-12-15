@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import jwt from 'jsonwebtoken';
 import { io as ClientSocket, type Socket as ClientSocketType } from 'socket.io-client';
 
-import { initSocketServer, isUserOnline } from '../src/config/socketServer.js';
+import { emitToUser, initSocketServer, isUserOnline } from '../src/config/socketServer.js';
 
 const JWT_SECRET = process.env['JWT_SECRET'] || 'test-socket-presence-secret';
 process.env['JWT_SECRET'] = JWT_SECRET;
@@ -31,16 +31,25 @@ function connectClient(port: number, userId: string): Promise<ClientSocketType> 
 describe('Socket.IO Presence & Room Authorization', () => {
   let httpServer: HttpServer;
   let port = 0;
+  let accessRevoked = false;
+  let checks = 0;
+  let permissionGate: Promise<void> | undefined;
   let ioServer: ReturnType<typeof initSocketServer>;
   const openSockets: ClientSocketType[] = [];
 
   beforeEach(async () => {
+    accessRevoked = false;
+    checks = 0;
+    permissionGate = undefined;
     httpServer = createServer();
     // Permitted relationship rule: userA <-> userB share conversation "conv-ab";
     // userAttacker has NO shared conversation with userA or userB.
     ioServer = initSocketServer(httpServer, {
-      authorizeConversation: async (conversationId, userId) =>
-        conversationId === 'conv-ab' && (userId === 'userA' || userId === 'userB'),
+      authorizeConversation: async (conversationId, userId) => {
+        checks++;
+        await permissionGate;
+        return !accessRevoked && conversationId === 'conv-ab' && (userId === 'userA' || userId === 'userB');
+      },
       authorizePresenceTargets: async (requesterId, targetIds) => {
         const allowed = new Set<string>();
         for (const t of targetIds) {
@@ -61,8 +70,7 @@ describe('Socket.IO Presence & Room Authorization', () => {
       openSockets.pop()?.disconnect();
     }
     await new Promise<void>((r) => setTimeout(r, 30));
-    httpServer.closeAllConnections?.();
-    await new Promise<void>((r) => httpServer.close(() => r()));
+    await ioServer.close();
   });
 
   it('rejects unauthenticated WebSocket connections at handshake middleware', async () => {
@@ -195,4 +203,89 @@ describe('Socket.IO Presence & Room Authorization', () => {
     assert.equal(isUserOnline('userA'), false);
     assert.equal(ioServer.sockets.adapter.rooms.has('presence:userB'), false);
   });
+
+  function nextEvent(socket: ClientSocketType, name: string) {
+    return new Promise<Record<string, unknown>>(resolve => socket.once(name, resolve));
+  }
+
+  it('delivers user events to both tabs and publishes offline only after the last tab closes',
+    { timeout: 4000 }, async () => {
+      const observer = await connectClient(port, 'userA');
+      openSockets.push(observer);
+      const updates: boolean[] = [];
+      observer.on('presence:update', event => updates.push(event.isOnline));
+      await observer.emitWithAck('presence:query', { userIds: ['userB'] });
+
+      const first = await connectClient(port, 'userB');
+      const second = await connectClient(port, 'userB');
+      openSockets.push(first, second);
+      const delivery = Promise.all([nextEvent(first, 'notification:new'), nextEvent(second, 'notification:new')]);
+      emitToUser('userB', 'notification:new', { id: 'n1' });
+      assert.deepEqual(await delivery, [{ id: 'n1' }, { id: 'n1' }]);
+
+      const closed = new Promise<void>(resolve => {
+        ioServer.sockets.sockets.get(first.id!)!.once('disconnect', () => resolve());
+      });
+      first.disconnect();
+      await closed;
+      const current = await observer.emitWithAck('presence:query', { userIds: ['userB'] });
+      assert.deepEqual(current, { userB: true });
+      assert.deepEqual(updates, [true]);
+
+      const offline = nextEvent(observer, 'presence:update');
+      second.disconnect();
+      await offline;
+      assert.deepEqual(updates, [true, false]);
+    });
+
+  it('limits typing to joined participants and rejects revoked typing and read access',
+    { timeout: 4000 }, async () => {
+      const a = await connectClient(port, 'userA');
+      const b = await connectClient(port, 'userB');
+      const stranger = await connectClient(port, 'outsider');
+      openSockets.push(a, b, stranger);
+      const room = { conversationId: 'conv-ab' };
+      assert.equal((await stranger.emitWithAck('chat:join', room)).ok, false);
+      assert.equal((await stranger.emitWithAck('chat:mark_read', room)).ok, false);
+      assert.equal((await a.emitWithAck('chat:join', room)).ok, true);
+      assert.equal((await b.emitWithAck('chat:join', room)).ok, true);
+
+      const typing = nextEvent(b, 'chat:peer_typing');
+      a.emit('chat:typing', { ...room, isTyping: true });
+      assert.deepEqual(await typing, { ...room, userId: 'userA', isTyping: true });
+
+      accessRevoked = true;
+      const blocked = nextEvent(a, 'chat:error');
+      a.emit('chat:typing', { ...room, isTyping: false });
+      assert.equal((await blocked).status, 403);
+      assert.deepEqual(await a.emitWithAck('chat:mark_read', room), { ok: false, error: 'Forbidden' });
+    });
+
+  it('shares one pending permission check across a typing burst and preserves event order',
+    { timeout: 4000 }, async () => {
+      const a = await connectClient(port, 'userA');
+      const b = await connectClient(port, 'userB');
+      openSockets.push(a, b);
+      const room = { conversationId: 'conv-ab' };
+      await a.emitWithAck('chat:join', room);
+      await b.emitWithAck('chat:join', room);
+      const previous = checks;
+      let release!: () => void;
+      permissionGate = new Promise<void>(resolve => { release = resolve; });
+
+      const states: boolean[] = [];
+      const delivered = new Promise<void>(resolve => {
+        b.on('chat:peer_typing', event => {
+          states.push(event.isTyping);
+          if (states.length === 3) resolve();
+        });
+      });
+      for (const isTyping of [true, false, true]) a.emit('chat:typing', { ...room, isTyping });
+      // A later acknowledgement proves all three packets reached the server before release.
+      await a.emitWithAck('presence:query', { userIds: [] });
+      release();
+      await delivered;
+      assert.equal(checks - previous, 1);
+      assert.deepEqual(states, [true, false, true]);
+    });
 });
