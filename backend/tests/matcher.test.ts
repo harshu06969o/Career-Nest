@@ -81,4 +81,11 @@ describe('Candidate-Job Deterministic Matcher', () => {
       calculateMatchScore(student, job)
     );
   });
+
+  it('counts each canonical skill once and accepts a score exactly at the threshold', () => {
+    const student = { parsedSkills: ['JS', 'javascript', ' '], cgpa: 8, experienceYears: 0 };
+    const job = { requiredSkills: ['JS', 'javascript', 'SQL', ''], minCgpa: 8, minExperience: 1 };
+    assert.equal(calculateMatchScore(student, job), 50);
+    assert.equal(calculateMatchScoreFromPrepared(prepareStudentMatcher(student), job), 50);
+  });
 });

@@ -58,7 +58,6 @@ function makeMockJob(id: string, title: string): CachedJobRecord {
     minExperience: 1,
     isActive: true,
     createdAt: new Date('2026-12-08T12:00:00.000Z'),
-    updatedAt: new Date('2026-12-08T12:00:00.000Z'),
     recruiter: {
       recruiterProfile: {
         companyName: 'CareerNest Labs',
@@ -236,6 +235,7 @@ describe('Phase 2 Job-Feed Cache, Gzip Negotiation, Singleflight & Fallback', ()
     assert.equal(hitGzipRes.headers['content-encoding'], 'gzip');
     assert.equal(hitGzipRes.headers['vary'], 'Accept-Encoding');
     const rawWireBytes = hitGzipRes.body;
+    assert.deepEqual(rawWireBytes, rawCached);
     assert.equal(rawWireBytes[0], 0x1f);
     assert.equal(rawWireBytes[1], 0x8b);
     const singleDecompressed = JSON.parse(gunzipSync(rawWireBytes).toString('utf8')) as {
@@ -379,5 +379,44 @@ describe('Phase 2 Job-Feed Cache, Gzip Negotiation, Singleflight & Fallback', ()
     assert.equal(closedJson.source, 'database');
     assert.equal(closedJson.data.length, 20);
     assert.equal(getJobCacheMetrics().dbFallbacks, 2);
+  });
+
+  it('shares a cold refill between plain, gzip and match requests without mixing responses', async () => {
+    const [gzip, plain, matches] = await Promise.all([
+      getActiveJobsHttpResponse({ acceptsGzip: true }),
+      getActiveJobsHttpResponse({ acceptsGzip: false }),
+      getActiveJobsWithCache(),
+    ]);
+    assert.equal(dbFetchCount, 1);
+    assert.equal(getJobCacheMetrics().singleflightCoalesced, 2);
+    assert.equal(gzip.contentEncoding, 'gzip');
+    assert.equal(plain.contentEncoding, null);
+    assert.deepEqual(gunzipSync(gzip.bodyBuffer), plain.bodyBuffer);
+    assert.equal(JSON.parse(plain.bodyBuffer.toString()).source, 'database');
+    assert.deepEqual(matches.jobs, dbJobs);
+  });
+
+  it('bypasses the feed without replacing a cached response or changing hit counts', async () => {
+    await getActiveJobsWithCache();
+    const before = getJobCacheMetrics();
+    dbJobs = [];
+    const bypass = await getActiveJobsHttpResponse({ bypassCache: true, acceptsGzip: true });
+    assert.deepEqual(JSON.parse(gunzipSync(bypass.bodyBuffer).toString()), {
+      success: true, source: 'database', data: [],
+    });
+    assert.deepEqual(getJobCacheMetrics(), before);
+    assert.equal((await getActiveJobsWithCache()).jobs.length, 20);
+  });
+
+  it('evicts the feed and just the affected job detail in one epoch change', async () => {
+    const detail = JOB_CACHE_KEYS.singleJob('job_0');
+    const other = JOB_CACHE_KEYS.singleJob('job_1');
+    for (const key of [JOB_CACHE_KEYS.allJobs, detail, other]) store.kv.set(key, Buffer.from('old'));
+
+    await invalidateJobCaches('job_0');
+    assert.equal(store.kv.get(JOB_CACHE_KEYS.allJobsEpoch)?.toString(), '1');
+    assert.equal(store.kv.has(JOB_CACHE_KEYS.allJobs), false);
+    assert.equal(store.kv.has(detail), false);
+    assert.equal(store.kv.has(other), true);
   });
 });
