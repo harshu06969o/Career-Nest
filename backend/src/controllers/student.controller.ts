@@ -294,6 +294,7 @@ export async function handleUploadResume(
       bullmqJobStateMs: Number(bullmqJobStateMs.toFixed(3)),
       totalHandlerMs: Number((performance.now() - handlerStart).toFixed(3)),
     });
+    // The browser uses this ID to ask about this exact upload while the worker processes it.
     res.status(202).json({
       success: true,
       message: 'Resume queued for verification and AI analysis.',

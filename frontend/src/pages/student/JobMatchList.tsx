@@ -1,3 +1,7 @@
+/**
+ * Render the ranked jobs passed in by the dashboard.
+ * The server checks the score again on Apply.
+ */
 import {
   Briefcase, CheckCircle, Loader2, ChevronRight, Info, Building2, BookOpen,
   MessageSquare,

@@ -1,21 +1,4 @@
-/**
- * ============================================================================
- * GLOBAL DESIGN SYSTEM & STYLESHEET (index.css)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Configures Tailwind CSS 4 (`@import "tailwindcss";`).
- * - Imports Google Fonts: 'Plus Jakarta Sans' (for headings) and 'Inter' (for body text).
- * - Defines CSS custom properties (variables) for elevation shadows, Indigo color palette,
- *   and glassmorphism backdrops (`--glass-bg`, `--glass-blur`).
- * - Establishes keyframe animations (`fadeIn`, `slideUp`, `barGrow`, `radarPulse`).
- * - Exposes reusable utility classes:
- *   * `.enterprise-card` / `.glass-card` / `.job-card`
- *   * `.skill-matched` / `.skill-missing` (dynamic gap analysis pills)
- *   * `.btn-primary` / `.btn-ghost`
- * ============================================================================
- */
-
+/** Load Tailwind, then define the fonts, colors and reusable styles shared by the pages. */
 @import "tailwindcss";
 
 /* ── Typography Fonts ──────────────────────────────────────────────────────── */

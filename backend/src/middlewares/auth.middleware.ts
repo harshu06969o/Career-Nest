@@ -26,10 +26,12 @@ export const verifyToken: RequestHandler = (req, res, next) => {
 
   try {
     const { userId, role } = jwt.verify(token, secret) as Express.User;
+    // Later handlers use this verified identity instead of trusting a user ID in the request body.
     req.user = { userId, role };
   } catch {
     return rejectRequest(res, 401, 'Invalid or expired authentication token. Please log in again.');
   }
+  // Continue to the next function listed on this route.
   next();
 };
 

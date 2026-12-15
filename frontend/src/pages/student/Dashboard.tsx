@@ -1,3 +1,4 @@
+/** Choose the visible student view and share the selected job, filters and file picker across views. */
 import { useRef, useState, useMemo } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { cn } from '../../lib/cn';
@@ -37,6 +38,7 @@ export default function StudentDashboard() {
     fileRef.current?.click();
   }
 
+  // The preview and the full list use the same handlers and application state.
   const jobListProps = {
     profile, loadingMatches, appliedJobs, applying,
     onApply: handleApply,

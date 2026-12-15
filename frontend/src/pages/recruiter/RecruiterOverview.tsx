@@ -1,3 +1,4 @@
+/** Summarize hiring activity and link recent postings to the full list. */
 import { PlusCircle, Briefcase, Users, Sparkles, RefreshCw, Clock, MessageSquare } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import NotificationBell from '../../components/NotificationBell';

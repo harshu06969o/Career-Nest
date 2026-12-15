@@ -1,3 +1,7 @@
+/**
+ * Estimate overall profile strength for feedback.
+ * Each job has its own eligibility score from the API.
+ */
 import { useMemo } from 'react';
 import { Zap, Trophy, CheckCircle, Building2, Target, BarChart2, Star, Clock } from 'lucide-react';
 import { cn } from '../../lib/cn';
@@ -26,6 +30,7 @@ export default function ProfileAnalysis({ profile, matches, appliedJobs, uploadR
     const expPct = maxExpReq > 0 ? Math.min(100, Math.round(((profile.experienceYears + 0.5) / Math.max(maxExpReq, 1)) * 100)) : 75;
     const appliedCount = appliedJobs.size;
     const topScore = matches[0]?.matchScore ?? 0;
+    // The 50/30/20 weights summarize the profile. Job eligibility uses 70/15/15 on the server.
     const overallScore = Math.round((skillMatchPct * 0.5) + (cgpaPct * 0.3) + (expPct * 0.2));
 
     let recommendation = 'Early stage. Upload an updated resume with more technical skills to improve match rate.';

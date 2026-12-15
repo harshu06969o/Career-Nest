@@ -1,3 +1,4 @@
+/** Show the student's profile, skill demand and a preview of the highest-ranked matches. */
 import { useMemo } from 'react';
 import {
   UploadCloud, Zap, Trophy, TrendingUp, Briefcase, CheckCircle, RefreshCw,

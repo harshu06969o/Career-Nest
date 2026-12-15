@@ -1,3 +1,4 @@
+/** Turn posting and applicant data into charts of skill demand and hiring progress. */
 import { Briefcase, Users, Clock, TrendingUp, CheckCircle, Zap, Award } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { type Job, type JobSummary } from './types';

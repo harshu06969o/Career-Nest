@@ -1,3 +1,4 @@
+/** Keep the profile, resume progress and applications in sync across student dashboard views. */
 import { useEffect, useState, useCallback } from 'react';
 import { isAxiosError } from 'axios';
 import toast from 'react-hot-toast';
@@ -194,6 +195,7 @@ export function useStudentData() {
     try {
       await api.post(`/eligibility/apply/${jobId}`);
       toast.success(`Successfully applied to "${jobTitle}"! 🎉`);
+      // Copy the Set so React sees a new value and redraws the Apply button.
       setAppliedJobs(prev => new Set(prev).add(jobId));
     } catch (err: unknown) {
       const serverMessage = isAxiosError(err) ? err.response?.data?.message : undefined;

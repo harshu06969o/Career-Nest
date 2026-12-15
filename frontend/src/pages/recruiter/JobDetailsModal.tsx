@@ -1,3 +1,4 @@
+/** Preview a posting's description and requirements without leaving the postings list. */
 import { useEffect } from 'react';
 import { FileText, X } from 'lucide-react';
 import { cn } from '../../lib/cn';

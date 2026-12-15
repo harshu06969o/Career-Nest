@@ -1,3 +1,7 @@
+/**
+ * Collect a job description and optional requirements.
+ * The dashboard submits the draft.
+ */
 import { type FormEvent } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { type JobDraft } from './types';

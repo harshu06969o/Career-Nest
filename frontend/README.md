@@ -1,51 +1,65 @@
-# CareerNest Frontend — Architecture & Learning Map
+# CareerNest frontend
 
-Welcome to the CareerNest frontend! Built with **React 19, TypeScript, Vite, Tailwind CSS 4, Zustand, Axios, and Socket.IO Client**. If you are learning frontend React architecture from scratch, follow the map below to see how screens, state, REST calls, and WebSockets fit together.
+React builds the screen from **components**, functions that return part of the page. A component receives inputs called **props**. It remembers changing values in **state**. A **hook** is a function such as `useState` or `useStudentData` that lets a component use React features.
 
----
+## Find the screen you see
 
-## 📂 Folder-by-Folder Map
+1. [main.tsx](src/main.tsx) puts React inside the `root` element in [index.html](index.html).
+2. [App.tsx](src/App.tsx) matches the browser address to a page. `lazy` downloads a page when needed. `Suspense` displays a loading message while the download finishes.
+3. [Layout.tsx](src/components/Layout.tsx) keeps the navigation, bell and chat mounted. `Outlet` marks the spot where the current page appears.
+4. [ProtectedRoute.tsx](src/components/ProtectedRoute.tsx) reads the [saved session](src/store/authStore.ts) and redirects visitors who cannot view a page. The server checks permissions on protected requests too.
+5. Open a dashboard and find `activeView`. Changing this value switches the visible panel while keeping the dashboard's state.
 
-| Folder / File | Single Responsibility | Read When Learning... |
-|---|---|---|
-| [`src/main.tsx`](./src/main.tsx) & [`src/index.css`](./src/index.css) | React root mount + global Tailwind CSS 4 theme tokens and custom animations | How a Vite + React + Tailwind app initializes |
-| [`src/App.tsx`](./src/App.tsx) | Route table (`/`, `/auth`, `/student`, `/recruiter`, `/admin`) with role-based guards | Client-side routing (`react-router-dom`) and RBAC UI protection |
-| [`src/store/`](./src/store) | Global client state with Zustand: [`authStore.ts`](./src/store/authStore.ts) (persisted JWT/user) & [`chatStore.ts`](./src/store/chatStore.ts) (global chat drawer trigger) | Lightweight global state management (`localStorage` sync) |
-| [`src/lib/`](./src/lib) | Shared singletons & helpers: [`axios.ts`](./src/lib/axios.ts) (API client + token auto-attach), [`socket.ts`](./src/lib/socket.ts) (authenticated WebSocket singleton), [`cn.ts`](./src/lib/cn.ts) (Tailwind class merge) | REST interceptors, singleton WebSockets, class composition |
-| [`src/components/`](./src/components) | Reusable shell & interactive widgets (`Layout`, `ProtectedRoute`, `LiveChatDrawer`, `chatMessageUtils`, `NotificationBell`, `ProfilePanel`, `ResumeAnalyzing`, `CircularProgress`) | Component composition, optimistic chat UI, Web Audio API |
-| [`src/pages/`](./src/pages) | Top-level screens: public onboarding (`Landing`, `Auth`, `OAuthCallback`, `AuthSetup`) and role dashboards (`student/`, `recruiter/`, `admin/`) | Multi-view dashboards, forms (`FormData`), modals, SVG charts |
-| [`tests/`](./tests) | Native Node offline test suite ([`chatMessageUtils.test.ts`](./tests/chatMessageUtils.test.ts)) for optimistic UI & race-condition state helpers | Unit-testing React state helpers without a browser |
+## Follow the Apply button
 
----
+Start in [JobMatchList.tsx](src/pages/student/JobMatchList.tsx) and search for `onApply(job.id, job.title)`.
 
-## 🧭 Recommended Beginner Reading Order (`#1` → `#11`)
-
-1. **[`src/main.tsx`](./src/main.tsx)** & **[`src/App.tsx`](./src/App.tsx)** — See how pages render and how `<ProtectedRoute>` redirects unauthenticated or wrong-role users.
-2. **[`src/store/authStore.ts`](./src/store/authStore.ts)** & **[`src/components/ProtectedRoute.tsx`](./src/components/ProtectedRoute.tsx)** — Understand how JWT login state persists across refreshes via `localStorage`.
-3. **[`src/lib/axios.ts`](./src/lib/axios.ts)** — Learn how **request interceptors** automatically inject `Authorization: Bearer <token>` and **response interceptors** auto-logout on HTTP `401`.
-4. **[`src/lib/socket.ts`](./src/lib/socket.ts)** — Learn how one lazy WebSocket client attaches the JWT handshake and exposes `disconnectSocket()` on logout.
-5. **[`src/pages/Landing.tsx`](./src/pages/Landing.tsx)** & **[`src/pages/Auth.tsx`](./src/pages/Auth.tsx)** — Email signup/login with browser password-autofill `FormData` support and Google OAuth redirect.
-6. **[`src/pages/OAuthCallback.tsx`](./src/pages/OAuthCallback.tsx)** & **[`src/pages/AuthSetup.tsx`](./src/pages/AuthSetup.tsx)** — Exchanges the single-use OAuth code (`POST /api/auth/oauth/exchange`) and lets new OAuth users pick `STUDENT` vs `RECRUITER`.
-7. **[`src/components/Layout.tsx`](./src/components/Layout.tsx)** — Persistent navbar + `<NotificationBell />` + `<ProfilePanel />` + global `<LiveChatDrawer />`.
-8. **[`src/components/NotificationBell.tsx`](./src/components/NotificationBell.tsx)** — Synthesizes an audible Web Audio API chime (`D5` → `A5`) and listens for live `notification:new` events.
-9. **[`src/components/chatMessageUtils.ts`](./src/components/chatMessageUtils.ts)** & **[`src/components/LiveChatDrawer.tsx`](./src/components/LiveChatDrawer.tsx)** — Pure optimistic-message state transitions (`sending` → `sent`/`failed`), HTTP vs Socket deduplication, retry safety, and cross-conversation draft isolation.
-10. **[`src/pages/student/Dashboard.tsx`](./src/pages/student/Dashboard.tsx)** — Dual-channel async resume upload (direct Cloudinary + Socket.IO `resume:parsed` + polling fallback), skill-gap analysis, and job matching.
-11. **[`src/pages/recruiter/Dashboard.tsx`](./src/pages/recruiter/Dashboard.tsx)** & **[`src/pages/admin/Dashboard.tsx`](./src/pages/admin/Dashboard.tsx)** — Job posting, ranked applicant evaluation, shortlisting-to-chat workflow, and platform-wide stats.
-
----
-
-## 🧠 Key Frontend Engineering Patterns Demonstrated
-
-- **Stateless Axios + Zustand Interop:** Axios (`src/lib/axios.ts`) reads the persisted `careernest-auth` token cleanly and logs users out on expired tokens without causing circular React hook imports.
-- **Direct-to-CDN Upload + Dual-Channel Sync:** `student/Dashboard.tsx` asks the backend for a short-lived signature (`GET /api/student/resume-signature`), uploads the PDF binary straight to Cloudinary without blocking Node.js, submits the `uploadToken` for `HTTP 202`, and listens for `resume:parsed` on Socket.IO with a 3-second polling safety net.
-- **Race-Safe Optimistic Chat (`chatMessageUtils.ts`):** New messages appear instantly using a client-generated `tempId` (`status: 'sending'`). Whichever arrives first—HTTP response or Socket.IO broadcast—reconciles `tempId` → real DB `id` cleanly, while a conversation reference prevents slow HTTP responses from mutating the wrong chat room.
-
----
-
-## ⚙️ Common Commands
-
-```bash
-npm run dev    # Start Vite dev server at http://localhost:5173 (proxies /api -> :5000)
-npm test       # Run offline TypeScript unit tests (node --experimental-strip-types)
-npm run build  # Run tsc typecheck + Vite production bundle -> dist/
+```tsx
+onClick={() => void onApply(job.id, job.title)}
 ```
+
+| Read this part | What it means |
+| --- | --- |
+| `onClick` | Ask React to run a function when the student clicks. |
+| `() =>` | Give React a function to call later. This prevents an application from being sent as the page renders. |
+| `onApply` | A function from [Dashboard.tsx](src/pages/student/Dashboard.tsx). Look in `jobListProps` to see how `handleApply` gets this name. |
+| `job.id, job.title` | The ID selects the posting on the server. The title appears in the success message. |
+| `void` | The click handler ignores the returned promise. `handleApply` waits for the response and catches errors inside its own function. |
+
+Now open [useStudentData.ts](src/pages/student/useStudentData.ts) and search for `handleApply`.
+
+1. `setApplying(jobId)` marks the clicked job as busy. The button checks that ID to prevent another click while waiting.
+2. `await api.post(...)` sends the request. [axios.ts](src/lib/axios.ts) adds the API address and the signed-in user's token. Follow it into [the backend](../backend/README.md#follow-one-application).
+3. On success, `setAppliedJobs` creates a new `Set` containing the job ID. A set keeps each ID once. React sees the new value and renders the button again.
+4. `catch` shows an error if the request failed. `finally` clears the busy state on either outcome.
+
+**Try a read-only exercise.** With a student account in a local development database, open the browser's Network tab and refresh Job Matches. Find `GET /api/eligibility/matches`, inspect `data[0].matchScore` if there is a result, and compare it with the first card. Look at `canApply` to explain why a button is enabled or disabled.
+
+## Follow another feature
+
+| Feature | Where to start |
+| --- | --- |
+| Sign-in | [Auth](src/pages/Auth.tsx) handles password forms. [OAuthCallback](src/pages/OAuthCallback.tsx) handles returning Google users and [AuthSetup](src/pages/AuthSetup.tsx) collects a new user's role. |
+| Student | [Dashboard](src/pages/student/Dashboard.tsx) shares data between views. [Documents](src/pages/student/Documents.tsx) accepts PDFs. [resumeUpload.ts](src/pages/student/resumeUpload.ts) sends the file. [useStudentData](src/pages/student/useStudentData.ts) tracks the queue job through socket events and polling. |
+| Scores | [ProfileAnalysis](src/pages/student/ProfileAnalysis.tsx) estimates overall profile strength. [The server matcher](../backend/src/services/matcher.service.ts) decides eligibility for a specific job. These numbers can differ. |
+| Recruiter | [Dashboard](src/pages/recruiter/Dashboard.tsx) owns the draft shown in [PostJob](src/pages/recruiter/PostJob.tsx). [useRecruiterData](src/pages/recruiter/useRecruiterData.ts) updates both applicant lists and opens chat after shortlisting. |
+| Admin | [Admin dashboard](src/pages/admin/Dashboard.tsx) requests active jobs and platform totals separately. |
+| Notifications | [NotificationBell](src/components/NotificationBell.tsx) opens the dropdown. [useNotifications](src/components/notifications/useNotifications.ts) combines stored alerts with live events and plays the chime. |
+| Chat | [chatStore](src/store/chatStore.ts) opens [LiveChatDrawer](src/components/LiveChatDrawer.tsx). [useConversations](src/components/chat/useConversations.ts) tracks the inbox and online users. [useChatMessages](src/components/chat/useChatMessages.ts) sends and receives messages. |
+
+## Learn from an offline test
+
+A chat bubble appears immediately, before the server confirms it. This is called an **optimistic update**. The HTTP reply and [socket event](src/lib/socket.ts) can arrive in either order. Both carry an ID that [chatMessageUtils.ts](src/components/chatMessageUtils.ts) can match to the original bubble.
+
+Read [chatMessageUtils.test.ts](tests/chatMessageUtils.test.ts). If the socket confirms delivery and the HTTP request later times out, what should the bubble show? It stays **sent**. The test checks that the late error cannot undo the earlier confirmation.
+
+## Commands
+
+From `frontend/`, run `npm ci` once after cloning. Use Node.js 24 as in [CI](../.github/workflows/ci.yml).
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Serve the app at [localhost:5173](http://localhost:5173). Start the [backend](../README.md#-local-setup-guide) for live data. |
+| `npm test` | Run the chat tests without a browser or running API. |
+| `npm run build` | Check TypeScript and produce the deployable files in `dist/`. |
+| `npm run preview` | Serve the production build locally. The development proxy applies to the dev server. |

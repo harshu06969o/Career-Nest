@@ -1,3 +1,7 @@
+/**
+ * List the recruiter's jobs.
+ * Expanding a posting requests its applicants only when needed.
+ */
 import {
   PlusCircle, Briefcase, Users, Loader2, RefreshCw, Search, Trash2, BookOpen, Edit3,
   PauseCircle, PlayCircle,

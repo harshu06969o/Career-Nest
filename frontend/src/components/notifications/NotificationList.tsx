@@ -1,3 +1,7 @@
+/**
+ * Filter the inbox and display each alert.
+ * The bell decides what happens when the user selects one.
+ */
 import {
   Bell, Sparkles, XCircle, FileText, MessageSquare, ExternalLink, Trash2, Check,
 } from 'lucide-react';

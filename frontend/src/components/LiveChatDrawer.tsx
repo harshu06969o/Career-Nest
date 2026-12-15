@@ -1,3 +1,7 @@
+/**
+ * Show the inbox or one conversation.
+ * Keep unsent text here so switching chats preserves each draft.
+ */
 import { useState } from 'react';
 import { X, MessageSquare, ChevronLeft, Circle, Sparkles, FileText } from 'lucide-react';
 import ConversationList from './chat/ConversationList';

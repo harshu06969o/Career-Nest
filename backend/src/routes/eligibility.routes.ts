@@ -6,6 +6,7 @@ import { checkAndApply, getStudentMatches } from '../controllers/eligibility.con
 const router = Router();
 const studentOnly = requireRole(['STUDENT']);
 
+// Read left to right. Identify the caller, check their role, then run the application rules.
 router.post('/apply/:jobId', verifyToken, studentOnly, checkAndApply);
 router.get('/matches', verifyToken, studentOnly, getStudentMatches);
 

@@ -165,6 +165,7 @@ interface FeedRefill {
 let inFlightDbRefill: Promise<FeedRefill> | null = null;
 let localCacheEpoch = 0;
 
+// When several requests miss the cache together, they can wait for the same database query.
 async function sharedRefill(skipRedis: boolean): Promise<FeedRefill> {
   if (inFlightDbRefill) {
     metrics.singleflightCoalesced++;

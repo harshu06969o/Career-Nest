@@ -77,7 +77,7 @@ export async function checkAndApply(req: Request, res: Response) {
       });
     }
 
-    // A separate duplicate lookup would race with concurrent submissions.
+    // Two clicks can both pass a lookup. PostgreSQL allows only one row for each student and job.
     const application = await prisma.application.create({
       data: { studentId: student.id, jobId, matchScore, status: 'PENDING' },
     });
@@ -184,6 +184,7 @@ export async function getStudentMatches(req: Request, res: Response) {
       return res.json({ success: true, message: 'No active job listings available at the moment.', data: [] });
     }
 
+    // Normalize the student’s skills once and reuse them when comparing each job.
     const prepared = prepareStudentMatcher(student);
     const ranked = feed.jobs.map(job => {
       const application = applications?.get(job.id);

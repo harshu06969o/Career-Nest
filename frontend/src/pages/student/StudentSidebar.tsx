@@ -1,3 +1,4 @@
+/** Switch dashboard views and open the shared PDF picker from the profile sidebar. */
 import {
   UploadCloud, FileText, Briefcase, CheckCircle, Loader2, Target, LayoutDashboard,
   BarChart2,

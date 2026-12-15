@@ -1,3 +1,4 @@
+/** Rank missing skills by how often they appear in the student's current matches. */
 import { UploadCloud, Briefcase, CheckCircle, Target, Lightbulb, Star } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { type StudentProfile, type MatchedJob } from './types';

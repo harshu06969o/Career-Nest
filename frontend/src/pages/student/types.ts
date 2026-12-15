@@ -1,3 +1,4 @@
+/** Describe the profile and match data the student views receive from the API. */
 export interface StudentProfile {
   firstName: string;
   lastName: string;

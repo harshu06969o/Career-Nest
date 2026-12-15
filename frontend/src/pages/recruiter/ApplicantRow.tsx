@@ -1,3 +1,4 @@
+/** Show one student's application and the actions available for its current status. */
 import {
   Loader2, Mail, FileText, ExternalLink, Download, X, MessageSquare, CheckCircle2,
 } from 'lucide-react';

@@ -1,3 +1,4 @@
+/** Load one chat's history and match each local message with its HTTP or socket confirmation. */
 import React, { useState, useEffect, useRef } from 'react';
 import api from '../../lib/axios';
 import { getSocket } from '../../lib/socket';
@@ -181,6 +182,7 @@ export function useChatMessages(isOpen: boolean, activeConvId: string | null, se
     const targetConvId = activeConvIdRef.current;
     if (!content || !targetConvId || !currentUserId) return;
 
+    // A retry represents the same send. The server uses this ID to prevent a duplicate row.
     const tempId =
       retryTempId ??
       (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

@@ -66,6 +66,7 @@ function signPayload(encoded: string) {
   return createHmac('sha256', getUploadTokenSigningKey()).update(encoded).digest('base64url');
 }
 
+// A second submission of the same signed upload must point to the same queue job.
 export function deriveDeterministicResumeJobId(nonce: string): string {
   const digest = createHash('sha256').update(nonce).digest('hex').slice(0, 32);
   return `resume-${digest}`;

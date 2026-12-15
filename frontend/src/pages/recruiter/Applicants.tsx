@@ -1,3 +1,7 @@
+/**
+ * Search and filter candidates across postings.
+ * JobPostings uses the same ApplicantRow for one job.
+ */
 import { useMemo } from 'react';
 import { Users, Loader2, RefreshCw, Search, AlertCircle, Target } from 'lucide-react';
 import { cn } from '../../lib/cn';

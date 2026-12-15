@@ -1,3 +1,7 @@
+/**
+ * Draw one spoke per skill or metric.
+ * A larger percentage places its point farther from the center.
+ */
 export default function RadarChart({ values, size = 180 }: { values: { label: string; value: number }[]; size?: number }) {
   const center = size / 2;
   const maxRadius = center - 28; // Margin for axis label text

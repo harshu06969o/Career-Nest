@@ -1,3 +1,4 @@
+/** Load the inbox and track which chat partners are online while the drawer is open. */
 import { useState, useEffect, useRef } from 'react';
 import api from '../../lib/axios';
 import { getSocket } from '../../lib/socket';

@@ -1,3 +1,7 @@
+/**
+ * Edit a copy of a posting.
+ * Send the saved changes back to the dashboard after the API accepts them.
+ */
 import { useState, type FormEvent } from 'react';
 import { Loader2, X } from 'lucide-react';
 import toast from 'react-hot-toast';

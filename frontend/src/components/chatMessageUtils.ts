@@ -1,24 +1,7 @@
 /**
- * ============================================================================
- * OPTIMISTIC CHAT STATE UTILITIES (chatMessageUtils.ts)
- * ============================================================================
- *
- * WHAT THIS FILE DOES:
- * - Pure, framework-free state transitions for optimistic messaging in `LiveChatDrawer`:
- *   1. `createOptimisticMessage`: Renders user input instantly using a client `tempId` (`status: 'sending'`).
- *   2. `upsertReconciledMessage`: Reconciles `tempId` with the persisted Postgres `id` cleanly
- *      whether the HTTP response OR the Socket.IO `chat:message` broadcast arrives first.
- *   3. `markOptimisticMessageFailed` / `Retrying`: Prevents late HTTP errors from overwriting
- *      messages already confirmed `'sent'` via Socket.IO, and retries under the same `tempId`.
- *   4. `reconcileScopedHistoryFetch` / `HttpSuccess` / `HttpFailure`: Drops stale async
- *      responses if the user switched conversations mid-flight.
- *
- * CONNECTS TO:
- * - `LiveChatDrawer.tsx`: Consumes all reconciliation helpers
- * - `frontend/tests/chatMessageUtils.test.ts`: Tests every race condition offline
- * ============================================================================
+ * Match a local chat bubble to its saved message.
+ * Either the HTTP reply or the socket event can arrive first.
  */
-
 export interface ChatSender {
   id: string;
   email: string;
@@ -70,9 +53,7 @@ function normalizePersistedMessage(msg: ChatMessage): ChatMessage {
 }
 
 /**
- * Reconciles an incoming persisted message (from HTTP response or Socket.IO broadcast)
- * against optimistic in-flight messages using `id`, `tempId`, or `clientMsgId` to ensure zero duplicates
- * and deterministic chronological ordering of settled messages.
+ * Replace the pending bubble when the server confirms its ID. A second confirmation updates the same row.
  */
 export function upsertReconciledMessage(prev: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
   const normalized = normalizePersistedMessage(incoming);

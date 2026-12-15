@@ -33,6 +33,7 @@ app.use(morgan('dev'));
 app.use(passport.initialize());
 app.use(globalRateLimiter);
 
+// This route answers as soon as Express is listening, even if Redis is still connecting.
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
@@ -41,6 +42,7 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+// Express joins each prefix here with the paths in its route file.
 app.use('/api/auth', authRateLimiter, authRoutes);
 app.use('/api/student', studentRoutes);
 app.use('/api/jobs', jobRoutes);

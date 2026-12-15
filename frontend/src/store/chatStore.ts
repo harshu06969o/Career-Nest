@@ -1,26 +1,4 @@
-/**
- * ============================================================================
- * LIVE CHAT DRAWER STORE (chatStore.ts)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Manages the visibility and active conversation channel for the 1-on-1 Chat Drawer.
- * - Allows ANY component in the app (Navbar, Notification popover, Candidate row, Job card)
- *   to open the chat drawer with a single function call: `openChat(conversationId)`.
- * 
- * WHY USE A GLOBAL STORE FOR UI MODALS / DRAWERS?
- * - Prop Drilling Problem: If chat state were kept in `<Layout>`, every child component
- *   would need an `onOpenChat` callback passed down 3 to 5 levels of components.
- * - Zustand Solution: Any component imports `useChatStore` and directly calls `openChat(id)`,
- *   instantly sliding open the chat drawer with the selected candidate or recruiter!
- * 
- * CONNECTS TO:
- * - Live Chat Drawer (`../components/LiveChatDrawer.tsx`): Reads `isOpen` and `activeConversationId`
- * - Notification Bell (`../components/NotificationBell.tsx`): Opens chat when clicking shortlisted alerts
- * - Student & Recruiter Dashboards: Opens chat when clicking "Message Candidate/Recruiter" buttons
- * ============================================================================
- */
-
+/** Let any page open the shared drawer, optionally with a conversation already selected. */
 import { create } from 'zustand';
 
 interface ChatStoreState {

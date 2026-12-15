@@ -1,3 +1,4 @@
+/** Open the linked conversation when a dashboard URL contains a conversationId. */
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useChatStore } from '../../store/chatStore';

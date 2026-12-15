@@ -1,36 +1,4 @@
-/**
- * ============================================================================
- * GLOBAL APPLICATION SHELL (Layout.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Serves as the primary application wrapper for all pages.
- * - Renders the top navigation header with glassmorphism styling.
- * - Displays role-specific navigation links:
- *   * Student: `/student`
- *   * Recruiter: `/recruiter`
- *   * Admin: `/admin`
- * - Mounts global interactive overlays:
- *   1. `<Toaster />`: Positioned alert toast notifications.
- *   2. `<NotificationBell />`: Real-time dropdown and badge counter.
- *   3. `<LiveChatDrawer />`: Global slide-out 1-on-1 chat panel.
- *   4. `<ProfilePanel />`: Slide-out profile editing drawer.
- * - Injects child page components into `<main>` via React Router's `<Outlet />`.
- * 
- * ARCHITECTURAL CONCEPTS:
- * - Nested Routing: In `App.tsx`, `<Route element={<Layout />}>` wraps child routes.
- *   When the browser navigates from `/student` to `/auth`, the header and background
- *   remain mounted, and only the `<Outlet />` content smoothly transitions.
- * 
- * CONNECTS TO:
- * - Auth Store (`../store/authStore.ts`): User authentication state & logout
- * - Chat Store (`../store/chatStore.ts`): Live chat drawer visibility
- * - Notification Bell (`./NotificationBell.tsx`): Header alert component
- * - Live Chat Drawer (`./LiveChatDrawer.tsx`): WebSocket chat window
- * - Profile Panel (`./ProfilePanel.tsx`): Student/Recruiter details editor
- * ============================================================================
- */
-
+/** Keep navigation, profile settings and chat available while the page inside Outlet changes. */
 import { useState } from 'react';
 import { Link, useNavigate, Outlet, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
@@ -87,7 +55,6 @@ export default function Layout() {
     navigate('/');
   };
 
-  // Role badge badge metadata
   const roleMeta = isStudent
     ? { label: 'Student', icon: <GraduationCap size={13} />, cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' }
     : isRecruiter
@@ -122,9 +89,6 @@ export default function Layout() {
         }}
       />
 
-      {/* ==================================================================== */}
-      {/* TOP NAVIGATION HEADER                                                */}
-      {/* ==================================================================== */}
       <header 
         className="sticky top-0 z-50 w-full border-b border-white/40" 
         style={{ 
@@ -320,9 +284,6 @@ export default function Layout() {
         )}
       </header>
 
-      {/* ==================================================================== */}
-      {/* MAIN VIEWPORT (OUTLET FOR ACTIVE ROUTE COMPONENT)                    */}
-      {/* ==================================================================== */}
       <main className="flex-1 w-full relative z-10">
         <div className="max-w-7xl mx-auto px-4 md:px-8 py-8">
           <Outlet />

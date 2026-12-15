@@ -1,3 +1,4 @@
+/** Switch recruiter views and keep the job draft here so a tab change preserves unfinished work. */
 import { useState, useMemo, type FormEvent } from 'react';
 import toast from 'react-hot-toast';
 import api from '../../lib/axios';

@@ -1,3 +1,4 @@
+/** Load saved alerts, listen for new ones and keep the unread count in sync with user actions. */
 import { useState, useEffect } from 'react';
 import api from '../../lib/axios';
 import { getSocket } from '../../lib/socket';
@@ -77,7 +78,7 @@ export function useNotifications() {
 
     const socket = getSocket();
 
-    // Push listener for live incoming notifications
+    // The same alert may already be in the list returned by the API.
     const handleNewNotification = (notif: AppNotification) => {
       setNotifications((prev) => [notif, ...prev.filter((n) => n.id !== notif.id)]);
       setUnreadCount((prev) => prev + 1);

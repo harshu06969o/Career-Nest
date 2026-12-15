@@ -1,3 +1,7 @@
+/**
+ * Collect text and emoji.
+ * A short pause tells the other person that typing has stopped.
+ */
 import React, { useEffect, useRef } from 'react';
 import { Send, Smile } from 'lucide-react';
 import { getSocket } from '../../lib/socket';

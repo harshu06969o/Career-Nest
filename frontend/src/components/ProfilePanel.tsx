@@ -1,31 +1,4 @@
-/**
- * ============================================================================
- * SLIDE-OUT PROFILE SETTINGS DRAWER (ProfilePanel.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Provides a slide-out drawer allowing authenticated users to view and update
- *   their profile information without navigating away from their current page.
- * - Dynamically adapts its form fields according to user role:
- *   * STUDENT: First/Last name, College, CGPA, Years of Experience, and AI-extracted skills.
- *   * RECRUITER: Company Name and Professional Designation.
- *   * ADMIN: Informational message indicating system-managed administrative status.
- * - Locks page scroll while open (`overflow: hidden`) to maintain focus.
- * 
- * ARCHITECTURAL CONCEPTS:
- * 1. Role-Adaptive Form Rendering:
- *    - Instead of creating separate pages or modals for students and recruiters,
- *      a single polymorphic component adapts based on `user.role`.
- * 2. Background Scroll Locking:
- *    - Uses a `useEffect` cleanup hook to freeze `document.body.style.overflow`,
- *      preventing double-scrollbar jitter and background scrolling on mobile.
- * 
- * CONNECTS TO:
- * - Axios Client (`../lib/axios.ts`): Calls `/student/profile` or `/student/recruiter-profile`
- * - Auth Store (`../store/authStore.ts`): Reads `user` role and handles sign-out
- * ============================================================================
- */
-
+/** Load the signed-in user's profile and show the fields their role can edit. */
 import { useState, useEffect, useCallback } from 'react';
 import { X, Save, Loader2, LogOut, Briefcase, GraduationCap, Shield } from 'lucide-react';
 import toast from 'react-hot-toast';

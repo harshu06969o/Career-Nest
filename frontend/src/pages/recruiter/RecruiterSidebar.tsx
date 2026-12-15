@@ -1,3 +1,4 @@
+/** Let recruiters switch views and see posting and application totals at a glance. */
 import { PlusCircle, Briefcase, Users, LayoutDashboard, BarChart2 } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { type RecruiterView, type JobSummary } from './types';

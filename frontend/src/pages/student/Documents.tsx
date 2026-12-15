@@ -1,3 +1,4 @@
+/** Show the saved resume and pass a selected or dropped PDF to the same upload handler. */
 import { useState } from 'react';
 import { UploadCloud, FileText, Zap, Loader2, ExternalLink, AlertCircle } from 'lucide-react';
 import { cn } from '../../lib/cn';

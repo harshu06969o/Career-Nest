@@ -1,30 +1,7 @@
 /**
- * ============================================================================
- * CIRCULAR PROGRESS SCORE RING (CircularProgress.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Renders an animated SVG circular gauge displaying a percentage match score (0-100%).
- * - Color-codes the progress indicator dynamically based on compatibility:
- *   * >= 80%: Emerald Green (#059669) - High match
- *   * >= 60%: Amber Orange (#d97706) - Moderate match
- *   * < 60%:  Crimson Red (#dc2626)  - Low match / skill gap
- * 
- * MATHEMATICS OF SVG CIRCULAR PROGRESS:
- * 1. Radius: `radius = (size - stroke) / 2` (accounts for stroke width so it doesn't clip).
- * 2. Circumference: `C = 2 * Math.PI * radius` (total length of the circle border).
- * 3. Filled Length: `filled = (score / 100) * circumference`.
- * 4. `strokeDasharray = circumference`: Sets dash length to the entire circle circumference.
- * 5. `strokeDashoffset = circumference - filled`: Offsets the dash so only `filled` length is visible.
- * 6. `transform: rotate(-90deg)`: Default SVG circles start drawing at 3 o'clock (right).
- *    Rotating -90 degrees makes the progress ring start cleanly at 12 o'clock (top)!
- * 
- * CONNECTS TO:
- * - Student Dashboard (`../pages/student/Dashboard.tsx`): Displays job match scores
- * - Recruiter Dashboard (`../pages/recruiter/Dashboard.tsx`): Displays applicant rankings
- * ============================================================================
+ * Draw a percentage as a ring.
+ * The visible part of the circle grows with the score.
  */
-
 import { cn } from '../lib/cn';
 
 interface CircularProgressProps {

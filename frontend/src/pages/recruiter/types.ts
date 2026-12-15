@@ -1,3 +1,7 @@
+/**
+ * Describe the data shared by recruiter pages.
+ * A draft keeps form values as text until submission.
+ */
 export interface Job {
   id: string;
   title: string;

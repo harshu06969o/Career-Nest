@@ -1,17 +1,4 @@
-/**
- * ============================================================================
- * REACT APPLICATION ENTRY POINT (main.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Bootstraps the React 19 application into the browser's Document Object Model (DOM).
- * - Finds the HTML mount point `<div id="root"></div>` located in `index.html`.
- * - Wraps the root `<App />` component inside React's `<StrictMode>` to highlight
- *   potential side effects and deprecated patterns during development.
- * - Imports the global Tailwind CSS stylesheet (`./index.css`).
- * ============================================================================
- */
-
+/** Start React in the empty root element from index.html and load the shared styles. */
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';

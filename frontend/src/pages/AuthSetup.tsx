@@ -1,26 +1,4 @@
-/**
- * ============================================================================
- * GOOGLE OAUTH ROLE ONBOARDING (AuthSetup.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Collects role and profile details for brand-new users signing up via Google OAuth.
- * - Why this step exists:
- *   * Google provides name and verified email, but Google does NOT know whether
- *     the user is a student seeking jobs or a corporate recruiter posting jobs!
- *   * New OAuth accounts land here with `isNew: true` and a temporary JWT.
- *   * The user chooses their role (`STUDENT` or `RECRUITER`) and provides baseline details:
- *     - Student: College name and CGPA
- *     - Recruiter: Company name and Designation
- *   * Calls `POST /api/auth/setup-role` with the temporary JWT.
- *   * On success, receives a permanent JWT containing the chosen role and navigates to the dashboard.
- * 
- * CONNECTS TO:
- * - Axios Client (`../lib/axios.ts`): POST `/auth/setup-role`
- * - Auth Store (`../store/authStore.ts`): `setAuth()` with permanent credentials
- * ============================================================================
- */
-
+/** Collect a new Google user's role and profile, then save the session returned by the API. */
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { GraduationCap, Briefcase, Sparkles, Loader2 } from 'lucide-react';
@@ -81,7 +59,7 @@ export default function AuthSetup() {
   }, [code, navigate]);
 
   /**
-   * Finalizes profile setup and exchanges temporary token for permanent role-bearing JWT.
+   * Save the profile and replace the temporary token with one that includes the chosen role.
    */
   const handleSetup = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -107,7 +85,6 @@ export default function AuthSetup() {
         headers: { Authorization: `Bearer ${tempToken}` },
       });
 
-      // Persist permanent JWT and user record
       setAuth(res.data.token, res.data.user);
       toast.success('Account ready! Welcome to CareerNest 🚀');
 

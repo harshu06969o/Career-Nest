@@ -1,33 +1,4 @@
-/**
- * ============================================================================
- * SINGLETON WEBSOCKET CLIENT (socket.ts)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Manages the client-side Socket.io WebSocket connection lifecycle.
- * - Implements the Singleton pattern: guarantees only ONE persistent connection
- *   exists per browser tab, preventing memory leaks and duplicate message listeners.
- * - Authenticates the WebSocket handshake using the current user's JWT.
- * - Automatically attempts reconnection with exponential backoff if the network drops.
- * - Exposes `getSocket()` to access the connection and `disconnectSocket()` for clean logout.
- * 
- * ARCHITECTURAL CONCEPTS:
- * 1. Singleton Instance:
- *    - All components (`NotificationBell`, `LiveChatDrawer`, `StudentDashboard`)
- *      call `getSocket()` to attach listeners to the SAME underlying TCP socket.
- * 2. Dynamic Auth Callback:
- *    - By providing `auth: (cb) => { cb({ token: getValidToken() }); }`, Socket.io
- *      dynamically queries the freshest token upon every auto-reconnection attempt.
- * 3. Graceful Transport Negotiation:
- *    - `transports: ['websocket', 'polling']` prioritizes ultra-fast WebSockets,
- *      falling back to HTTP long-polling if restricted corporate networks block WebSocket upgrades.
- * 
- * CONNECTS TO:
- * - Backend Socket Gateway (`backend/src/config/socketServer.ts`)
- * - Auth Store (`../store/authStore.ts`): Reads current JWT token
- * ============================================================================
- */
-
+/** Share one Socket.IO connection across chat, notifications and dashboard updates. */
 import { io, type Socket } from 'socket.io-client';
 import { useAuthStore } from '../store/authStore';
 
@@ -48,9 +19,7 @@ function getValidToken(): string {
   }
 }
 
-/**
- * Derives the base backend URL without the '/api' prefix.
- */
+// Socket.IO connects to the server root. HTTP requests use the /api path.
 const BACKEND_URL = import.meta.env.VITE_API_URL
   ? (import.meta.env.VITE_API_URL as string).replace('/api', '')
   : 'http://localhost:5000';

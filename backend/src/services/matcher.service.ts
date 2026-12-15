@@ -39,6 +39,7 @@ export function prepareStudentMatcher(student: StudentMatchInput): PreparedStude
 
 function skillRecall(studentSkills: Set<string>, requiredSkills: string[]): number {
   const required = normalizedSkills(requiredSkills);
+  // With no required skills, every student earns all 70 skill points.
   if (required.size === 0) return 1;
 
   let matches = 0;

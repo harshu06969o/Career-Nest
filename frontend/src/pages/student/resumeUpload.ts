@@ -1,3 +1,4 @@
+/** Check the PDF, send it to Cloudinary and ask the API to queue it for verification and parsing. */
 import api from '../../lib/axios';
 
 export async function validatePdf(file: File) {
@@ -10,6 +11,7 @@ export async function validatePdf(file: File) {
 
   let header: string;
   try {
+    // File names can be misleading. A PDF starts with the characters %PDF-.
     header = await file.slice(0, 5).text();
   } catch {
     throw new Error('Unable to inspect selected file.');

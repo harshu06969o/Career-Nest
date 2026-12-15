@@ -1,29 +1,4 @@
-/**
- * ============================================================================
- * PUBLIC MARKETING LANDING PAGE (Landing.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Serves as the high-conversion public landing page for CareerNest.
- * - Explains the core value proposition: AI-powered placement platform bridging
- *   university candidates and top tech recruiters with instant compatibility scoring.
- * - Features dual Call-To-Action (CTA) entry points:
- *   * "I am a Student" -> Navigates to `/auth`
- *   * "I am a Recruiter" -> Navigates to `/auth`
- *   * "Placement Cell? Admin Login" -> Navigates to `/auth`
- * - Displays a feature trust strip (AI Skill Matching, Student First, Real-time ATS)
- *   and platform architecture summary (in-memory match scoring, 3-role architecture).
- * 
- * DESIGN SYSTEM IMPLEMENTATION:
- * - Ambient gradient lighting and subtle dot-grid background texture.
- * - Fluid typography scaling via CSS clamp (`clamp(2.75rem, 8vw, 5rem)`).
- * - High-trust glassmorphism badge pills and elevation cards.
- * 
- * CONNECTS TO:
- * - React Router (`useNavigate`): Directs visitors to `/auth` onboarding flow
- * ============================================================================
- */
-
+/** Introduce CareerNest and give visitors a way to sign in or register. */
 import { useNavigate } from 'react-router-dom';
 import { GraduationCap, Briefcase, Sparkles, ArrowRight, CheckCircle2, Shield } from 'lucide-react';
 

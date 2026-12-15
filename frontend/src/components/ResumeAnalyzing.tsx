@@ -1,33 +1,7 @@
 /**
- * ============================================================================
- * ASYNCHRONOUS RESUME ANALYSIS OVERLAY (ResumeAnalyzing.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Displays a full-screen, glassmorphic loading animation while the BullMQ
- *   background worker processes a student's uploaded PDF resume.
- * - Simulates the multi-stage extraction pipeline with animated icons and progress:
- *   1. Reading your PDF... (FileSearch icon)
- *   2. Extracting text content... (Brain icon)
- *   3. Gemini is analyzing skills... (Sparkles icon)
- *   4. Almost done... (CheckCircle2 icon)
- * - Automatically dismisses when the parent (`StudentDashboard`) receives the
- *   `resume:parsed` WebSocket event from the backend!
- * - Includes a 22-second safety timeout so the user is never trapped if network fails.
- * 
- * ARCHITECTURAL PURPOSE (UX FOR ASYNC BACKGROUND WORKERS):
- * - Because resume parsing takes 3-7 seconds (PDF extraction + Gemini LLM inference),
- *   blocking the HTTP request would freeze the browser and risk gateway timeouts (504).
- * - Instead, the API returns HTTP 202 Accepted in under 200ms, and this overlay
- *   entertains the candidate with an interactive visual progression while waiting
- *   for the real-time WebSocket push.
- * 
- * CONNECTS TO:
- * - Student Dashboard (`../pages/student/Dashboard.tsx`): Mounts this overlay
- * - WebSocket Client (`../lib/socket.ts`): Triggers dismissal via `resume:parsed`
- * ============================================================================
+ * Show estimated progress while the server reads a resume.
+ * The student dashboard tracks the actual job.
  */
-
 import { useEffect, useState, useRef } from 'react';
 import { Sparkles, Brain, FileSearch, CheckCircle2, X } from 'lucide-react';
 
@@ -66,7 +40,7 @@ export default function ResumeAnalyzing({ onComplete, onDismiss }: ResumeAnalyzi
     }, 500);
   };
 
-  // Safety fallback: if processing takes > 22 seconds, auto-complete to avoid trapping user
+  // Close the overlay after 22 seconds. Only a server result confirms parsing succeeded.
   useEffect(() => {
     const safetyTimer = setTimeout(() => {
       console.log('[ResumeAnalyzing] Safety auto-complete timeout reached');

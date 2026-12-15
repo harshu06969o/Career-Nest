@@ -1,21 +1,4 @@
-/**
- * ============================================================================
- * GOOGLE OAUTH CALLBACK HANDLER (OAuthCallback.tsx)
- * ============================================================================
- *
- * WHAT THIS FILE DOES:
- * - Handles returning Google OAuth logins redirected back from the backend (`/auth/callback?code=...`).
- * - Exchanges the single-use `code` (`60s` Redis TTL) via `POST /api/auth/oauth/exchange`
- *   so raw JWT tokens NEVER appear in browser URLs, bookmarks, or server logs.
- * - Uses a `useRef` guard so React StrictMode double-mounting in development does not
- *   consume the single-use code twice before persisting credentials to `useAuthStore`.
- *
- * CONNECTS TO:
- * - Axios Client (`../lib/axios.ts`): POST `/auth/oauth/exchange`
- * - Auth Store (`../store/authStore.ts`): Persists JWT & redirects to role dashboard
- * ============================================================================
- */
-
+/** Trade the one-time code from the CareerNest API for a session, then open the user's dashboard. */
 import { useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';

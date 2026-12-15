@@ -1,3 +1,4 @@
+/** Show the other person, latest message and unread count for each conversation. */
 import { MessageSquare, ShieldCheck } from 'lucide-react';
 import type { ConversationItem } from './useConversations';
 

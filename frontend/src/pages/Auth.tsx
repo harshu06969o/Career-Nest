@@ -1,35 +1,7 @@
 /**
- * ============================================================================
- * AUTHENTICATION PAGE (Auth.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Provides tabbed user onboarding for both Sign In and Sign Up.
- * - Handles role selection (STUDENT vs RECRUITER) during account registration.
- * - Collects profile fields dynamically according to selected role:
- *   * Student: First name, Last name, College, CGPA
- *   * Recruiter: Company name, Professional designation
- * - Manages standard Email/Password authentication via Axios API calls.
- * - Initiates Google OAuth 2.0 single sign-on via top-level browser redirect.
- * 
- * TOP INTERVIEW CONCEPTS:
- * 1. Browser Password Autofill Handling (`FormData`):
- *    - Modern password managers (Google Chrome, Bitwarden, 1Password) often inject
- *      saved credentials directly into the DOM inputs without firing React's synthetic
- *      `onChange` events!
- *    - Reading `new FormData(e.currentTarget)` on form submit guarantees we capture
- *      autofilled values even if React state was not updated.
- * 2. OAuth Anchor Tag vs AJAX:
- *    - "Continue with Google" MUST be a standard HTML `<a href="...">` link rather than
- *      an Axios `api.get()` call because OAuth requires a full-page top-level browser
- *      redirect to Google's authorization consent screen.
- * 
- * CONNECTS TO:
- * - Axios Client (`../lib/axios.ts`): POST `/auth/login` and `/auth/register`
- * - Auth Store (`../store/authStore.ts`): `setAuth()` persists token and user
- * ============================================================================
+ * Handle password sign-in and registration.
+ * Google sign-in starts by visiting the server's OAuth route.
  */
-
 import { useState, useEffect, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, Loader2, GraduationCap, Briefcase, Sparkles } from 'lucide-react';

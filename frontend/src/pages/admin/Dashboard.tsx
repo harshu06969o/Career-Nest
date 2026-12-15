@@ -1,24 +1,4 @@
-/**
- * ============================================================================
- * ADMIN & PLACEMENT CELL DASHBOARD (Dashboard.tsx)
- * ============================================================================
- * 
- * WHAT THIS FILE DOES:
- * - Provides college placement officers and system administrators with a central
- *   overview of university recruitment activity.
- * - Displays platform metric cards:
- *   1. Total Registered Students (`prisma.studentProfile.count()`)
- *   2. Active Job Postings (`prisma.job.count({ where: { isActive: true } })`)
- *   3. Total Applications Processed (`prisma.application.count()`)
- * - Displays a live activity table of all job postings across recruiters,
- *   including applicant counts, extracted skills, and active status.
- * - Supports parallel data refreshment via `Promise.all([fetchJobs(), fetchStats()])`.
- * 
- * CONNECTS TO:
- * - Axios Client (`../../lib/axios.ts`): GET `/jobs/admin-stats` and GET `/jobs`
- * ============================================================================
- */
-
+/** Load platform totals and the table of active job listings for the placement team. */
 import { useEffect, useState, useCallback } from 'react';
 import { Users, Briefcase, FileText, Loader2, RefreshCw, TrendingUp, TrendingDown } from 'lucide-react';
 import toast from 'react-hot-toast';

@@ -1,3 +1,7 @@
+/**
+ * Map each URL to a page.
+ * The layout stays mounted while React loads the requested page.
+ */
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { useAuthStore } from './store/authStore';
@@ -12,6 +16,7 @@ const StudentDashboard = lazy(() => import('./pages/student/Dashboard'));
 const RecruiterDashboard = lazy(() => import('./pages/recruiter/Dashboard'));
 const AdminDashboard = lazy(() => import('./pages/admin/Dashboard'));
 
+// Suspense shows the loading text only where the requested page will appear.
 function PageOutlet() {
   return (
     <Suspense fallback={<div role="status" className="text-center">Loading…</div>}>

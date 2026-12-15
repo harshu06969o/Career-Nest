@@ -13,9 +13,19 @@ Reproducible performance and concurrency verification harnesses for the core Car
 | `resume-enqueue.bench.ts` | HMAC `uploadToken` signature checks, deterministic BullMQ `jobId` 5x concurrent deduplication, `POST /api/student/resume` HTTP `202` latency (`n=15` + internal stage timings), worker Cloudinary metadata/SSRF/PDF validation firewall (`0` Gemini calls on invalid PDFs), exponential retries (`attempts: 3`, `3s -> 6s`), status polling, and Socket.IO completion/failure events | PostgreSQL + Redis (external Cloudinary & Gemini calls mocked cleanly; zero paid API usage) |
 | `socketio-2000.bench.ts` + `socketio-worker.ts` | Spawns 4 child Node.js client processes (500 WebSocket clients each = 2,000 concurrent connections) against a single JWT-authenticated Socket.IO server on `127.0.0.1`, fans out 30 `chat:typing -> chat:peer_typing` broadcasts, and verifies 60,000/60,000 exact deliveries + p50/p95/p99 latency | Self-contained (`127.0.0.1` loopback, no DB/Redis required) |
 
-## Running Locally
+## Check the code without running a benchmark
 
-From `backend/`:
+From `backend/`, install dependencies and generate Prisma Client as described in the [setup guide](../../README.md#-local-setup-guide). Then run the following command.
+
+```bash
+npx tsc --noEmit -p tsconfig.benchmarks.json
+```
+
+The normal build checks only `src/`. [The benchmark configuration](../tsconfig.benchmarks.json) also includes the five TypeScript files here. It inherits the same strict checks and writes no JavaScript. A changed import or function signature can surface here even when the application builds successfully.
+
+## Run a benchmark
+
+Use a separate development database and Redis instance. The database-backed scripts write test records and can clear shared job cache keys. The socket test runs on the local computer and opens 2,000 connections. Run only the script you need from `backend/`.
 
 ```bash
 # 1. Socket.IO 2,000-client loopback benchmark (offline/local)
@@ -31,4 +41,4 @@ npx tsx benchmarks/job-feed.bench.ts
 npx tsx benchmarks/resume-enqueue.bench.ts
 ```
 
-For fast offline CI unit tests (`39` tests total with zero database, Redis, Cloudinary, or Gemini network calls), run `npm test` inside `backend/` (`34` tests) and `frontend/` (`5` tests).
+For routine offline checks, run `npm test` in each project folder. The saved numbers in [results](./results/) come from separate benchmark runs.

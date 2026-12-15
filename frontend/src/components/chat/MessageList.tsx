@@ -1,3 +1,7 @@
+/**
+ * Group messages by day and show delivery status.
+ * Retry reuses the temporary ID from the first attempt.
+ */
 import React, { useMemo } from 'react';
 import { Check, CheckCheck, Briefcase, ExternalLink, Clock, AlertCircle } from 'lucide-react';
 import { type ChatMessage } from '../chatMessageUtils';

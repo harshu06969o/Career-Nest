@@ -1,66 +1,66 @@
-# CareerNest Backend — Architecture & Learning Map
+# CareerNest backend
 
-Welcome to the CareerNest backend! If you are learning full-stack backend development from scratch, **read this folder in the numbered order below**. Every layer has one clear job, and request traffic flows cleanly downward:
+The backend is the program that answers the browser. Express chooses the function to run, Prisma reads and writes PostgreSQL, and Socket.IO delivers live updates.
 
-```text
-HTTP Request ──▶ routes/ ──▶ middlewares/ ──▶ controllers/ ──▶ services/ ──▶ PostgreSQL (Prisma) / Redis / BullMQ
+## First request
+
+Open [server.ts](src/server.ts), then [bootstrap.ts](src/bootstrap.ts). The server starts listening before it waits for Redis. This lets a visitor reach [the health route in app.ts](src/app.ts) while background services are connecting.
+
+With the server running, visit [localhost:5000/api/health](http://localhost:5000/api/health). Find `app.get('/api/health', ...)` and compare the fields inside `res.json(...)` with the response in your browser. The timestamp changes when you refresh. This endpoint checks that Express can answer. Database and queue availability are separate questions.
+
+## Follow one application
+
+Start with [the Apply button in React](../frontend/README.md#follow-the-apply-button). Suppose the job ID is `job42`. The browser sends `POST /api/eligibility/apply/job42`.
+
+[app.ts](src/app.ts) sends requests starting with `/api/eligibility` to [eligibility.routes.ts](src/routes/eligibility.routes.ts). Read this line from left to right.
+
+```ts
+router.post('/apply/:jobId', verifyToken, studentOnly, checkAndApply);
 ```
 
----
+| Part | What happens |
+| --- | --- |
+| `router.post` | Express looks for a POST request, which asks the server to perform an action. |
+| `:jobId` | This part of the address can change. Express puts `job42` in `req.params.jobId`. |
+| [`verifyToken`](src/middlewares/auth.middleware.ts) | Check the signed token from the request header. Set `req.user` to the verified identity and call `next()` to continue. An invalid token ends the request with `401`. |
+| `studentOnly` | Check the role on `req.user`. A signed-in recruiter gets `403` here. |
+| [`checkAndApply`](src/controllers/eligibility.controller.ts) | Load the student and current posting, check the resume and score, then try to save a pending application. |
 
-## 📂 Folder-by-Folder Map
+The browser can show a listing that a recruiter has just closed. The controller reads the current job from PostgreSQL and returns `410` if it is closed. A successful insert returns `201`. If two clicks arrive together, [the unique student and job pair](prisma/schema.prisma) lets only one insert succeed. The controller translates Prisma's `P2002` into `409` for the duplicate.
 
-| Folder / File | Single Responsibility | Read When Learning... |
-|---|---|---|
-| [`src/server.ts`](./src/server.ts) & [`src/bootstrap.ts`](./src/bootstrap.ts) | Entry point that binds port `0.0.0.0:$PORT`, attaches Socket.IO, starts BullMQ, and warms Redis non-fatally | How a Node.js backend boots and shuts down safely |
-| [`src/app.ts`](./src/app.ts) | Express 5 middleware pipeline (`helmet`, `cors`, `json`, `morgan`, rate limiters) + router mounting + `/api/health` | How HTTP requests enter Express and get routed |
-| [`prisma/schema.prisma`](./prisma/schema.prisma) & [`prisma/migrations/`](./prisma/migrations) | PostgreSQL table definitions, foreign keys, composite indexes, and `@@unique` constraints | Relational database modeling with Prisma ORM |
-| [`src/config/`](./src/config) | Long-lived infrastructure clients: Prisma singleton, Redis client (+ optional read pool), BullMQ queue, Google OAuth Passport, Socket.IO gateway | Connecting to external databases, caches, and WebSockets |
-| [`src/middlewares/`](./src/middlewares) | Reusable Express gatekeepers (`verifyToken`, `requireRole`, `authRateLimiter`, `globalRateLimiter`, `uploadResumeOptional`) | Authentication guards, RBAC, rate limiting, file validation |
-| [`src/routes/`](./src/routes) | URL-to-controller mappings (`/api/auth`, `/api/student`, `/api/jobs`, `/api/eligibility`, `/api/chat`, `/api/notifications`) | REST endpoint design and Express route ordering rules |
-| [`src/controllers/`](./src/controllers) | HTTP request handlers: validate inputs, call services/DB, catch database constraint errors, return status codes (`200`, `201`, `202`, `400`, `403`, `409`) | Writing clean REST endpoints and handling HTTP responses |
-| [`src/services/`](./src/services) | Pure business logic reusable across controllers & workers (scoring algorithm, Redis gzip caching, HMAC upload security, Gemini parsing, email notifications) | Separating domain logic from HTTP boilerplate |
-| [`src/workers/`](./src/workers) | Background BullMQ worker ([`resumeParser.worker.ts`](./src/workers/resumeParser.worker.ts)) running heavy Cloudinary downloads, PDF parsing, and Gemini AI off the main request path | Async message queues, retries, and background workers |
-| [`src/types/`](./src/types) | Global TypeScript augmentation (`express.d.ts` adding `req.user` to Express `Request`) | How TypeScript tracks authenticated user metadata |
-| [`tests/`](./tests) | 6 offline test suites (`34` tests) mocking DB/external APIs via Node's native test runner | Writing fast, deterministic unit & integration tests |
-| [`benchmarks/`](./benchmarks) | Real Postgres/Redis/Socket.IO load and concurrency verification scripts + saved JSON reports | Measuring latency (`p50`/`p95`), concurrency, and SQL query plans |
+**Try it offline.** Open [jobRoutes.test.ts](tests/jobRoutes.test.ts), find a request to `/apply/` and predict its response before reading the assertion. Run `npx tsx --test tests/jobRoutes.test.ts` from `backend/` after installing dependencies and generating Prisma Client.
 
----
+## Work out a match by hand
 
-## 🧭 Recommended Beginner Reading Order (`#1` → `#12`)
+Open [matcher.service.ts](src/services/matcher.service.ts). Suppose a job requires JavaScript and SQL, a CGPA of 7, and two years of experience. The student knows JS, has a CGPA of 8 and has one year of experience.
 
-1. **[`src/server.ts`](./src/server.ts)** & **[`src/bootstrap.ts`](./src/bootstrap.ts)** — See how HTTP + Socket.IO share one port and boot cleanly even if Redis is slow.
-2. **[`src/app.ts`](./src/app.ts)** — Learn why middleware order matters (`helmet` → `cors` → `json` → rate limiters → routers).
-3. **[`prisma/schema.prisma`](./prisma/schema.prisma)** — Understand all 8 tables (`User`, `StudentProfile`, `RecruiterProfile`, `Job`, `Application`, `Conversation`, `ChatMessage`, `Notification`).
-4. **[`src/middlewares/auth.middleware.ts`](./src/middlewares/auth.middleware.ts)** — Understand how Bearer JWTs work (`verifyToken`) and how role permissions are blocked (`requireRole`).
-5. **[`src/routes/auth.routes.ts`](./src/routes/auth.routes.ts)** & **[`src/controllers/auth.controller.ts`](./src/controllers/auth.controller.ts)** — Signup (`bcrypt` hashing), timing-safe Login, and single-use Redis Google OAuth exchange codes.
-6. **[`src/config/redisClient.ts`](./src/config/redisClient.ts)** & **[`src/services/jobCache.service.ts`](./src/services/jobCache.service.ts)** — Learn cache-aside, gzip payload caching, singleflight miss coalescing, and fail-open DB fallback.
-7. **[`src/routes/job.routes.ts`](./src/routes/job.routes.ts)** & **[`src/controllers/job.controller.ts`](./src/controllers/job.controller.ts)** — Express static-before-param routing, ownership checks, and shortlisting side effects.
-8. **[`src/services/matcher.service.ts`](./src/services/matcher.service.ts)** & **[`src/controllers/eligibility.controller.ts`](./src/controllers/eligibility.controller.ts)** — Deterministic in-memory scoring (`70%` skills / `15%` CGPA / `15%` exp) + `@@unique` duplicate prevention (`P2002` → `409`).
-9. **[`src/services/resumeUploadSecurity.service.ts`](./src/services/resumeUploadSecurity.service.ts)** & **[`src/controllers/student.controller.ts`](./src/controllers/student.controller.ts)** — Signed direct-to-Cloudinary uploads + HMAC `uploadToken`s + deterministic `HTTP 202` BullMQ enqueue.
-10. **[`src/workers/resumeParser.worker.ts`](./src/workers/resumeParser.worker.ts)** & **[`src/services/llm.service.ts`](./src/services/llm.service.ts)** — Worker metadata check, SSRF-safe download (`api.cloudinary.com` fallback), `%PDF-` firewall, `UnrecoverableError`, and Gemini structured parsing.
-11. **[`src/config/socketServer.ts`](./src/config/socketServer.ts)** & **[`src/controllers/chat.controller.ts`](./src/controllers/chat.controller.ts)** — WebSocket JWT handshake, participant-checked rooms/presence, and Prisma `$transaction` chat idempotency.
-12. **[`tests/`](./tests)** — See how every subsystem is verified offline in seconds.
+| Input | Calculation | Points |
+| --- | --- | ---: |
+| Skills | JS is an alias for JavaScript. One of two skills matches. | 35 |
+| CGPA | 8 meets the minimum of 7. | 15 |
+| Experience | One year covers half of the two requested years. | 7.5 |
 
----
+The matcher rounds the sum once. **57.5 becomes 58**, above the 50-point cutoff. Changing the experience to zero gives exactly 50, which still qualifies. [Matcher tests](tests/matcher.test.ts) cover boundary cases. The student dashboard's separate profile analysis gives general advice.
 
-## 🔄 End-to-End Request Traces
+## Where to read next
 
-- **Student Applies to Job (`POST /api/eligibility/apply/:jobId`):**
-  `app.ts` → `eligibility.routes.ts` (`verifyToken` + `requireRole(['STUDENT'])`) → `eligibility.controller.ts` (`calculateMatchScore`, `prisma.application.create` catching `P2002` duplicate key → `409`) → `jobCache.service.ts` (`invalidateJobCaches`) → `notification.service.ts` (email) + `socketServer.ts` (`emitToUser` notification).
-- **Student Uploads Resume (`GET /resume-signature` → Cloudinary CDN → `POST /resume` → Worker):**
-  `student.controller.ts` (`issueSignedUploadIntent`) → Browser uploads directly to Cloudinary → `POST /api/student/resume` validates HMAC `uploadToken`, derives deterministic BullMQ `jobId`, returns **`HTTP 202`** → `resumeParser.worker.ts` downloads & inspects binary `%PDF-` bytes → `llm.service.ts` (Gemini) → Postgres `StudentProfile` update → Socket.IO `resume:parsed`.
-- **Recruiter & Student Chat (`POST /api/chat/conversations/:id/messages`):**
-  `chat.routes.ts` (`verifyToken`) → `chat.controller.ts` validates `tempId`/`clientMsgId`, inserts `ChatMessage` + updates `Conversation` + creates `Notification` atomically inside `prisma.$transaction`, then emits Socket.IO `chat:message` strictly after commit (`P2002` returns `200 deduplicated` or `409 conflict`).
+| Question | Files and decisions |
+| --- | --- |
+| How does sign-in work? | [Auth routes](src/routes/auth.routes.ts) choose password or Google sign-in. [Passport](src/config/passport.ts) identifies the Google user. [The auth controller](src/controllers/auth.controller.ts) exchanges a one-use code for a session. Redis holds the code for up to 60 seconds. A fallback code lives only in the process that issued it. |
+| Where do listings come from? | [The job controller](src/controllers/job.controller.ts) asks [the cache service](src/services/jobCache.service.ts) for active jobs. Concurrent misses can share a database query. A version number prevents a slow query from caching an outdated listing after an edit. |
+| Why does a PDF upload return `202`? | [The student controller](src/controllers/student.controller.ts) checks [the signed upload](src/services/resumeUploadSecurity.service.ts) and adds work to [the queue](src/config/bullmq.ts). The [worker](src/workers/resumeParser.worker.ts) checks the file before [Gemini extraction](src/services/llm.service.ts). `202` means accepted for processing. |
+| Who may review applications? | [The application controller](src/controllers/application.controller.ts) checks ownership or admin access. Shortlisting creates a conversation or reuses the existing one. |
+| Why does a retry show one chat bubble? | [The chat controller](src/controllers/chat.controller.ts) uses a client message ID to recognize retries. It commits the database changes before publishing a message. [Socket.IO](src/config/socketServer.ts) checks who can join a conversation. |
+| How do alerts work? | [The notification controller](src/controllers/notification.controller.ts) handles the signed-in user's inbox. [The email service](src/services/notification.service.ts) skips confirmation email when SMTP credentials are missing. |
 
----
+## Commands
 
-## ⚙️ Common Commands
+Follow [local setup](../README.md#-local-setup-guide) first. Run these commands in `backend/`.
 
-```bash
-npm run dev              # Start API + Socket.IO + BullMQ worker with hot reload (tsx watch)
-npm run build            # Compile TypeScript -> dist/
-npm test                 # Run all 6 offline test suites (34 tests, no DB/Redis required)
-npx prisma validate      # Validate prisma/schema.prisma syntax
-npx prisma migrate deploy # Apply database migrations cleanly
-```
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start the API and restart when source files change. |
+| `npm run build` | Type-check the application and compile `src/` into `dist/`. |
+| `npm start` | Run the compiled server after a build. |
+| `npm test` | Run the offline test suites. |
+| `npx tsc --noEmit -p tsconfig.benchmarks.json` | [Check all benchmark files](benchmarks/README.md) against the application types without running a load test. |

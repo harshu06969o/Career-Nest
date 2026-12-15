@@ -1,3 +1,4 @@
+/** Load jobs and applicants, then update both applicant lists when a recruiter changes a status. */
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import toast from 'react-hot-toast';
 import api from '../../lib/axios';
@@ -61,7 +62,7 @@ export function useRecruiterData(activeView: RecruiterView) {
 
       void fetchJobs();
 
-      // Invalidate applicants cache for this job
+      // Drop just this job’s saved list so the next request includes the new applicant.
       setApplicantsByJob((prev) => {
         if (!prev[data.jobId]) return prev;
         const next = { ...prev };

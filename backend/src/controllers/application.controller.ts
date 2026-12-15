@@ -95,6 +95,7 @@ export async function updateApplicationStatus(req: Request, res: Response) {
     let conversationId = conversation?.id ?? null;
     if (status === 'SHORTLISTED') {
       // Repeated shortlists reuse the same chat. The chat participant is the student's user ID.
+      // Repeated shortlist requests must keep the existing conversation and its messages.
       const chat = await prisma.conversation.upsert({
         where: { applicationId },
         create: { applicationId, recruiterId: job.recruiterId, studentId: student.userId },

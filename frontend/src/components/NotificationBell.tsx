@@ -1,3 +1,4 @@
+/** Show the unread count and open the page or conversation linked to a notification. */
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck } from 'lucide-react';

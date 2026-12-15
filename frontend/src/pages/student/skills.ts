@@ -1,3 +1,7 @@
+/**
+ * Group skill aliases for display and count gaps across jobs.
+ * The backend calculates eligibility.
+ */
 import type { MatchedJob, StudentProfile } from './types';
 
 // Match lowercase aliases to the skill names used by the matcher.

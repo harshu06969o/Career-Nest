@@ -1,3 +1,4 @@
+/** Compare one job's requirements with the student's profile and show the available next action. */
 import { useEffect } from 'react';
 import {
   FileText, Zap, Briefcase, CheckCircle, Loader2, ChevronRight, Info, Building2, X,
