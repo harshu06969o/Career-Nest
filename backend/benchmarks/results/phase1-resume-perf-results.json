@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-10T12:29:19.748Z",
+  "timestamp": "2026-12-15T14:00:15.568Z",
   "environment": {
     "os": "win32 10.0.26300",
     "cpu": "Intel(R) Core(TM) Ultra 5 125H",
@@ -21,54 +21,54 @@
   "afterOptimizationHttp202Benchmark": {
     "signatureEndpointLatencyMs": {
       "n": 15,
-      "minMs": 0.95,
-      "p50Ms": 2.12,
-      "p95Ms": 3.01,
-      "p99Ms": 3.01,
-      "maxMs": 3.01,
-      "meanMs": 2.1
+      "minMs": 2.11,
+      "p50Ms": 2.7,
+      "p95Ms": 3.17,
+      "p99Ms": 3.17,
+      "maxMs": 3.17,
+      "meanMs": 2.7
     },
     "postResumeHttp202Ms": {
       "n": 15,
-      "minMs": 181.79,
-      "p50Ms": 191.3,
-      "p95Ms": 212.52,
-      "p99Ms": 212.52,
-      "maxMs": 212.52,
-      "meanMs": 193.47
+      "minMs": 162.68,
+      "p50Ms": 178.48,
+      "p95Ms": 196.71,
+      "p99Ms": 196.71,
+      "maxMs": 196.71,
+      "meanMs": 178.01
     },
     "rawHttp202SamplesMs": [
-      187.17,
-      183.19,
-      212.52,
-      191.3,
-      193.26,
-      191.81,
-      181.79,
-      187.06,
-      206.85,
-      187.72,
-      210.87,
-      203,
-      182.56,
-      188.18,
-      194.72
+      162.68,
+      180.71,
+      176.46,
+      162.98,
+      180.91,
+      196.71,
+      185.69,
+      178.48,
+      171.69,
+      176.12,
+      167.42,
+      195.58,
+      177.19,
+      178.74,
+      178.72
     ],
     "apiInternalStagesMeanMs": {
-      "uploadTokenValidationMs": 0.098,
-      "bullmqEnqueueMs": 100.082,
-      "bullmqJobStateMs": 90.553
+      "uploadTokenValidationMs": 0.118,
+      "bullmqEnqueueMs": 89.91,
+      "bullmqJobStateMs": 85.154
     }
   },
   "workerStageTimings": [
     {
-      "jobId": "resume-7d3112da99090124dddc62c90eb1f2c4",
-      "cloudinaryMetadataMs": 0.34,
-      "fileDownloadMs": 0.09,
-      "pdfValidationAndExtractionMs": 4.81,
-      "geminiParseMs": 0.05,
-      "dbPersistMs": 2150.14,
-      "totalWorkerMs": 2757.05
+      "jobId": "resume-d7f3b3c440e1b67035962b2a9374c8c1",
+      "cloudinaryMetadataMs": 0.28,
+      "fileDownloadMs": 0.11,
+      "pdfValidationAndExtractionMs": 5.31,
+      "geminiParseMs": 0.04,
+      "dbPersistMs": 504.94,
+      "totalWorkerMs": 1014.97
     }
   ],
   "duplicateTokenConcurrency5x": {
@@ -80,7 +80,7 @@
       202
     ],
     "distinctJobIds": 1,
-    "jobId": "resume-7d3112da99090124dddc62c90eb1f2c4",
+    "jobId": "resume-d7f3b3c440e1b67035962b2a9374c8c1",
     "workerExecutionsCountForValidAsset": 3,
     "resubmitAfterCompletionStatus": 202,
     "resubmitAfterCompletionReturnedJobStatus": "completed"
@@ -111,8 +111,8 @@
         3
       ],
       "backoffGapsMs": [
-        4210,
-        6762
+        3622,
+        6620
       ],
       "validJobPollStatus": "completed",
       "crossUserStatusPollBlockedStatus": 404,

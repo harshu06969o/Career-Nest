@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-10T15:23:23.538Z",
+  "timestamp": "2026-12-15T13:51:06.980Z",
   "environment": {
     "os": "win32 10.0.26300",
     "cpu": "Intel(R) Core(TM) Ultra 5 125H",
@@ -33,7 +33,7 @@
     },
     "concurrency25SimultaneousApplications": {
       "requests": 25,
-      "wallTimeMs": 10584.72,
+      "wallTimeMs": 2873.32,
       "httpDistribution": {
         "201": 1,
         "409": 24
@@ -49,37 +49,37 @@
       "usesCompositeIndex": true,
       "hasSortNode": false,
       "planLines": [
-        "Index Scan using \"jobs_isActive_createdAt_idx\" on jobs  (cost=0.14..14.24 rows=182 width=93) (actual time=0.015..0.082 rows=182 loops=1)",
+        "Index Scan using \"jobs_isActive_createdAt_idx\" on jobs  (cost=0.14..14.24 rows=182 width=93) (actual time=0.016..0.082 rows=182 loops=1)",
         "  Index Cond: (\"isActive\" = true)",
         "  Buffers: shared hit=9",
         "Planning:",
         "  Buffers: shared hit=56",
-        "Planning Time: 0.318 ms",
-        "Execution Time: 0.122 ms"
+        "Planning Time: 0.420 ms",
+        "Execution Time: 0.127 ms"
       ]
     },
     "recruiterPostings": {
       "usesCompositeIndex": true,
       "hasSortNode": false,
       "planLines": [
-        "Index Scan using \"jobs_recruiterId_createdAt_idx\" on jobs  (cost=0.27..18.79 rows=201 width=66) (actual time=0.027..0.096 rows=201 loops=1)",
-        "  Index Cond: (\"recruiterId\" = 'cmxhpgon60002uryk14t0k8ds'::text)",
+        "Index Scan using \"jobs_recruiterId_createdAt_idx\" on jobs  (cost=0.27..18.79 rows=201 width=66) (actual time=0.048..0.123 rows=201 loops=1)",
+        "  Index Cond: (\"recruiterId\" = 'cmxorekn40002ur6keulkxdsv'::text)",
         "  Buffers: shared hit=11",
-        "Planning Time: 0.091 ms",
-        "Execution Time: 0.131 ms"
+        "Planning Time: 0.093 ms",
+        "Execution Time: 0.156 ms"
       ]
     },
     "jobApplicantsSortedByScore": {
       "usesCompositeIndex": true,
       "hasSortNode": false,
       "planLines": [
-        "Index Scan using \"applications_jobId_matchScore_idx\" on applications  (cost=0.27..4.00 rows=5 width=64) (actual time=0.018..0.020 rows=5 loops=1)",
-        "  Index Cond: (\"jobId\" = 'cmxhph8u0001rurykvfgosy6l'::text)",
+        "Index Scan using \"applications_jobId_matchScore_idx\" on applications  (cost=0.27..4.00 rows=5 width=64) (actual time=0.015..0.016 rows=5 loops=1)",
+        "  Index Cond: (\"jobId\" = 'cmxoreuqc001rur6kv26wn9aw'::text)",
         "  Buffers: shared hit=3",
         "Planning:",
         "  Buffers: shared hit=53",
-        "Planning Time: 0.342 ms",
-        "Execution Time: 0.054 ms"
+        "Planning Time: 0.281 ms",
+        "Execution Time: 0.039 ms"
       ]
     }
   },
@@ -92,45 +92,45 @@
     "preparedParityMismatches": 0,
     "calculateMatchScore10kPairsMs": {
       "n": 10,
-      "minMs": 5.67,
-      "p50Ms": 6.35,
-      "p95Ms": 8.55,
-      "p99Ms": 8.55,
-      "maxMs": 8.55,
-      "meanMs": 6.86
+      "minMs": 4.61,
+      "p50Ms": 5.2,
+      "p95Ms": 5.67,
+      "p99Ms": 5.67,
+      "maxMs": 5.67,
+      "meanMs": 5.09
     },
     "runsRawMs": [
-      5.899,
-      5.976,
-      7.978,
-      6.355,
-      7.95,
-      5.738,
-      5.987,
-      8.55,
-      5.671,
-      8.539
+      4.967,
+      5.38,
+      4.988,
+      5.266,
+      5.322,
+      5.672,
+      5.197,
+      4.889,
+      4.657,
+      4.608
     ],
     "calculateMatchScoreFromPrepared10kPairsMs": {
       "n": 10,
-      "minMs": 2.25,
-      "p50Ms": 2.4,
-      "p95Ms": 4.64,
-      "p99Ms": 4.64,
-      "maxMs": 4.64,
-      "meanMs": 2.83
+      "minMs": 1.95,
+      "p50Ms": 2.26,
+      "p95Ms": 3.81,
+      "p99Ms": 3.81,
+      "maxMs": 3.81,
+      "meanMs": 2.34
     },
     "preparedRunsRawMs": [
-      4.64,
-      2.382,
-      2.672,
-      2.551,
-      2.354,
-      4.333,
-      2.395,
-      2.403,
-      2.252,
-      2.312
+      1.95,
+      2.036,
+      1.976,
+      2.256,
+      3.813,
+      2.653,
+      2.344,
+      2.091,
+      2.314,
+      1.984
     ]
   }
 }

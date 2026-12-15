@@ -133,9 +133,9 @@ flowchart TB
 
 The browser sends the PDF directly to Cloudinary. Express can then acknowledge the queue entry while a worker checks the file and extracts skills. The recorded latency below measures the API step alone.
 
-1. **Signed Upload Intent (`GET /api/student/resume-signature`):** Express issues both a Cloudinary upload signature scoped to `careernest_resumes/resume_<userId>_...pdf` and a server-signed **HMAC-SHA256 `uploadToken`** bound to `{ userId, expectedPublicId, nonce, exp }` (computed locally in `< 0.1 ms` with zero Redis/DB calls).
+1. **Sign the upload.** `GET /api/student/resume-signature` issues a Cloudinary signature and an HMAC-SHA256 `uploadToken` that binds the student to one expected file ID, a unique nonce and an expiry time.
 2. **Direct Browser-to-CDN Upload:** The browser streams the PDF directly to Cloudinary CDN (`raw` resource type), never touching Express RAM.
-3. **Queue the upload.** `POST /api/student/resume` verifies the token, student and file ID. The same token produces the same BullMQ job ID. Keeping job records for 24 hours covers the 15-minute token lifetime, so retrying a request reuses its job. The recorded median time to `202 Accepted` was 191.30 ms.
+3. **Queue the upload.** `POST /api/student/resume` verifies the token, student and file ID. The same token produces the same BullMQ job ID. Keeping job records for 24 hours covers the 15-minute token lifetime, so retrying a request reuses its job. See [recorded enqueue times](#recorded-benchmark-results).
 4. **Worker Security Firewall (`resumeParser.worker.ts`):** Before Gemini ever runs, the BullMQ worker:
    - Fetches authoritative asset metadata from Cloudinary (`resource_type === 'raw'`, exact `publicId`, `0 < bytes <= 5 MB`).
    - Downloads strictly from pinned Cloudinary origins (`https://res.cloudinary.com/<cloudName>/raw/upload/...`, with signed `https://api.cloudinary.com/v1_1/<cloudName>/raw/download` fallback when CDN PDF ACL blocks return `HTTP 401`/`403`) using `redirect: 'manual'`, `15s` timeout, and a cumulative `5 MB` streaming byte limit.
@@ -149,11 +149,11 @@ The browser sends the PDF directly to Cloudinary. Express can then acknowledge t
   - `jobs("isActive", "createdAt" DESC)` (`jobs_isActive_createdAt_idx`)
   - `jobs("recruiterId", "createdAt" DESC)` (`jobs_recruiterId_createdAt_idx`)
   - `applications("jobId", "matchScore" DESC)` (`applications_jobId_matchScore_idx`)
-  Live `EXPLAIN (ANALYZE, BUFFERS)` confirms `Index Scan` with **zero `Sort` nodes** (`0.04–0.14 ms` DB planner execution).
+  PostgreSQL used all three composite indexes without separate sort steps. The recorded query execution times ranged from 0.039 to 0.156 ms. [Query plans](backend/benchmarks/results/bullets-1-2-5-verification-results.json)
 - **Gzip Cache Storage + Prebuilt Envelope Buffers (`jobCache.service.ts`):**
-  - Instead of storing `~95 KB` raw JSON strings and re-parsing/re-stringifying on every hit, Redis stores a **gzip-compressed** prebuilt envelope buffer (`jobs:all` = **`5,902 bytes` vs `95,162 bytes` uncompressed — `93.8%` reduction**).
+  - Redis stores the complete JSON response as gzip under `jobs:all`. In the recorded run, compression reduced the payload from 95,162 to 5,947 bytes (93.75%).
   - Clients sending `Accept-Encoding: gzip` receive the compressed buffer directly (`Content-Encoding: gzip`, `Vary: Accept-Encoding`, zero double compression); uncompressed clients get a single native `zlib.gunzip` pass without `JSON.parse()` or `JSON.stringify()`.
-- **Empirically Tuned Persistent Redis Client (`redisClient.ts`):** Uses `REDIS_READ_POOL_SIZE=1` by default (configurable `1..8`, with `keepAlive: 15_000`, `enableReadyCheck: false`, and `commandTimeout: 1_000`) after A/B benchmarks showed a single pipelined TLS connection achieved **`98.50 req/s`** (`0` fallbacks) vs `88.25 req/s` (`20` fallbacks) with `poolSize=4` against Upstash TLS.
+- **Redis read connections.** `REDIS_READ_POOL_SIZE` defaults to 1 and accepts values from 1 to 8. The [job feed results](#recorded-benchmark-results) compare one and four Redis connections under the same HTTP load.
 - **Singleflight Coalescing & Epoch Stale-Fill Protection:**
   - Concurrent cold misses collapse into **one PostgreSQL query** (`inFlightDbRefill`).
   - Mutations (`POST/PATCH/DELETE /api/jobs`, `POST /api/eligibility/apply/:jobId`) execute an atomic Redis `MULTI` (`INCR jobs:epoch` + `DEL jobs:all`). A conditional Lua fill script (`CONDITIONAL_SETEX_LUA`) aborts writing a slow DB refill if `jobs:epoch` incremented mid-flight.
@@ -412,15 +412,30 @@ The [CI workflow](.github/workflows/ci.yml) uses Node.js 24. After installing de
 
 ### Recorded benchmark results
 
-The figures below come from the [saved reports](backend/benchmarks/results/). The [benchmark guide](backend/benchmarks/README.md) explains the workloads. The TypeScript check verifies that the benchmark programs compile. Reproducing these measurements requires running the workloads separately.
+These measurements come from the December 15, 2026 runs. The [benchmark guide](backend/benchmarks/README.md) explains how to repeat them. **p50** and **p95** are the 50th and 95th percentiles reported by each script.
 
-| Area | Test Scope & Topology | Measured Result |
-|---|---|---|
-| **Auth, RBAC & Duplicate Prevention** (`auth-db-matcher.bench.ts`) | Real Express + Supabase Postgres + Upstash Redis; `25` simultaneous `POST /api/eligibility/apply/:jobId` + `5` simultaneous OAuth exchanges | Apply burst: **`1` HTTP `201`, `24` HTTP `409` (`1` DB row)** via `@@unique([studentId, jobId])`. OAuth burst: **`1` HTTP `200`, `4` HTTP `401`**. `3`-role RBAC (`STUDENT`, `RECRUITER`, `ADMIN`) verified. |
-| **Job Feed & Caching** (`job-feed.bench.ts` + PG `EXPLAIN`) | `200` seeded jobs (`181` active returned), `500` applications; Autocannon `c=1` (`5 x 5s`) & `c=10` (`5 x 8s`) against localhost Express + remote Supabase/Upstash WAN TLS | PG `EXPLAIN`: `Index Scan`, **`0` Sort nodes**. Gzip shrunk payload **`93.8%`** (`95,162 B -> 5,902 B`). At **`c=1`**: `pool1` **`10.4` vs `1.2 req/s` (`8.67x`)**, p95 **`113.47 ms` vs `1,006.05 ms` (`-88.72%`)**, `0` fallbacks. At **`c=10`**: `pool1` sustained **`98.50 req/s` (`99 ms` p50, `125.11 ms` p95, `0` fallbacks)** vs uncached DB throttled at `4.0 req/s` (`7,326 ms` p95 WAN tail). |
-| **Async Resume Ingestion** (`resume-enqueue.bench.ts`) | `n=15` sequential warm requests after warmup (`POST /api/student/resume` against real Express + Upstash BullMQ; Cloudinary/Gemini mocked in worker) | Enqueue HTTP `202`: **`191.30 ms` median (`212.52 ms` p95)** (vs `1,463.48 ms` synchronous validation). `5x` concurrent same-token -> `1` jobId. `0` Gemini calls on disguised/corrupt PDFs; `3`-attempt exponential retry verified. *(Excludes client-to-Cloudinary upload and async worker runtime.)* |
-| **Socket.IO Real-Time Scale** (`socketio-2000.bench.ts`) | `2,000` concurrent WebSocket clients (`4` child Node processes x `500` clients) joined to one shared room on `127.0.0.1` loopback against 1 Node server | **`2,000/2,000` connected**, `0` failed, `0` disconnects, **`158.4 MB`** server RSS. `30` `chat:typing -> chat:peer_typing` broadcasts = **`60,000/60,000` deliveries (`100%`)** at **`33.63 ms` median (`56.01 ms` p95, `103.73 ms` p99)** room-broadcast latency. *(Loopback fan-out test with in-memory `authorizeConversation` hook.)* |
-| **Matching Engine Throughput** (`auth-db-matcher.bench.ts`) | Production `calculateMatchScore` and `calculateMatchScoreFromPrepared` across `10,000` synthetic candidate-job pairs x `10` iterations after warmup | **`6.35 ms` median** (`8.55 ms` p95) for `calculateMatchScore`; **`2.40 ms` median** (`4.64 ms` p95) pre-prepared (`prepareStudentMatcher`), `0` per-match LLM calls. |
+| Feature | Workload | Result |
+| --- | --- | --- |
+| [Authentication and applications](backend/benchmarks/results/bullets-1-2-5-verification-results.json) | Five simultaneous exchanges of one OAuth code and 25 concurrent applications from one student for one job | One exchange succeeded and four returned `401`. PostgreSQL stored one application. The API returned one `201` and 24 `409` responses. |
+| [Resume queue](backend/benchmarks/results/phase1-resume-perf-results.json) | 15 requests to `POST /api/student/resume` after warmup | **178.48 ms median, 196.71 ms p95** to receive `202 Accepted`. Five concurrent submissions with the same token returned one job ID. |
+| [Socket.IO chat](backend/benchmarks/results/part2-socketio-2000-results.json) | 30 typing broadcasts to 2,000 clients in one local room | **60,000 of 60,000 deliveries** with zero unexpected disconnects. A separate observer measured **39.85 ms p50, 57.46 ms p95** across the 30 broadcasts. |
+| [Candidate matching](backend/benchmarks/results/bullets-1-2-5-verification-results.json) | 10 local runs of 10,000 synthetic candidate–job pairs each | **5.20 ms p50, 5.67 ms p95** per batch. Preparing student skills in advance reduced this to **2.26 ms p50, 3.81 ms p95**. Both paths produced identical scores with zero LLM calls. |
+
+The resume timer covers the API request through BullMQ admission. File upload and worker processing happen outside that interval. The worker tests simulated Cloudinary and Gemini. The Socket.IO test used local connections and an in-memory authorization check.
+
+#### Job feed performance
+
+Autocannon tested 181 active listings from 200 seeded jobs. Each configuration ran five times, for five seconds per run at one HTTP connection and eight seconds at ten connections. The table shows the median of each run's throughput, p50 and p95. [Job feed report](backend/benchmarks/results/phase2-jobfeed-perf-results.json)
+
+| HTTP connections | Data source | Requests per second | p50 | p95 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Uncached PostgreSQL | 1.00 | 877 ms | 1,129.42 ms |
+| 1 | Redis, 1 read connection | 9.81 | 99 ms | 132.50 ms |
+| 10 | Uncached PostgreSQL | 8.75 | 988 ms | 1,354.33 ms |
+| 10 | Redis, 1 read connection (default) | 84.25 | 111 ms | 162.22 ms |
+| 10 | Redis, 4 read connections | 90.50 | 106 ms | 143.27 ms |
+
+With the default Redis configuration, throughput reached **9.63×** the uncached rate at ten HTTP connections. At one HTTP connection, p95 latency fell by **88.27%**. Across the ten-connection runs, the default configuration fell back to PostgreSQL twice. The four-connection Redis pool recorded zero fallbacks.
 
 ---
 
